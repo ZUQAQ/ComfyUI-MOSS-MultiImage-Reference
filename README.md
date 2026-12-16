@@ -1,4 +1,4 @@
-# MOSS-Image 角色预设
+# MOSS 多图参考
 
 用多张参考图给一个角色做一份可反复调用的预设。每张图可以画遮罩，把脸、头发、服装分别框出来；预热后按特征开关决定新画面读取哪些视觉信息。预热复用 SnapRef Moss PRE1 的适配器权重。示例工作流使用官方 MOSS-Image SFT INT8，在 ComfyUI 0.47.5 上已实测出图。
 
@@ -20,7 +20,7 @@
 - **MOSS 角色预设生图**（`MossCharacterPresetImage`）：预设管理、预热与生图。输入依次是 模型 / 文本编码器 / FLUX VAE / LoRA（可选）/ 图片。
 - **MOSS 提示**（`MossPartsHint`）：只读，显示各识别模型是否已装、放在哪、怎么下；不参与计算，可随意摆放或删掉。
 
-只学习一个角色时，打开 [简略工作流](workflows/simple-character.json)，添加同一角色的参考图并创建预设。生成时提示词可专注于场景、动作和镜头。需要分开处理部位时，可从 [完整工作流](workflows/character_image.json) 开始，在节点中切换到实验性模式。
+从 [MOSS 多图参考工作流](workflows/moss-multi-image-reference.json) 开始，添加同一角色的多张参考图并创建预设。生成时提示词可专注于场景、动作和镜头。也可以使用 [简略示例](workflows/simple-character.json)，操作见 [简略工作流使用说明](QUICKSTART.md)。需要分开处理部位时，可从 [完整工作流](workflows/character_image.json) 开始，在节点中切换到实验性模式。
 
 ## 批量预处理工作台
 
