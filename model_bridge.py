@@ -1,0 +1,240 @@
+from __future__ import annotations
+
+from collections import defaultdict
+from functools import lru_cache
+import hashlib
+import logging
+import math
+from pathlib import Path
+
+import torch
+
+from ._snapref.core import adapter as AD, compat, runtime as RT
+from .feature_attention import blend_prepared, prepare_groups
+from .feature_prepare import prepare_sources
+from .preset_io import CharacterPreset, FeatureSource
+
+
+def file_revision(path: Path) -> tuple[int, int, int]:
+    stat = path.stat()
+    return stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@lru_cache(maxsize=16)
+def _file_digest(path: Path, revision: tuple[int, int, int]) -> str:
+    with path.open("rb") as checkpoint:
+        digest = hashlib.file_digest(checkpoint, "sha256").hexdigest()
+    if file_revision(path) != revision:
+        raise RuntimeError(f"File changed while reading {path.name}. Retry after the write finishes.")
+    return digest
+
+
+def _fingerprint(path: Path) -> str:
+    path = path.resolve(strict=True)
+    return _file_digest(path, file_revision(path))
+
+
+def model_identity(model, adapter_path: Path):
+    """Identify the base model, adapter and inference precision.
+
+    Model-weight LoRA patches are expected to be applied upstream (for example by a LoRA loader node),
+    so they are deliberately not part of the compatibility signature.
+    """
+    # ComfyUI's native loader stores the source path for reconstructing its patcher.
+    init = getattr(model, "cached_patcher_init", None)
+    if not init or not init[1] or not isinstance(init[1][0], (str, Path)):
+        raise ValueError("Load MOSS-Image with ComfyUI's native Load Diffusion Model node.")
+    base = model.model
+    dm = base.diffusion_model
+    compat.check_model(dm, RT.model_token(dm))
+    adapter = AD.load(str(adapter_path))
+    compat.check_adapter_fits(adapter, dm)
+    identity = {
+        "checkpoint_sha256": _fingerprint(Path(init[1][0])),
+        "adapter_sha256": _fingerprint(adapter_path),
+        "inference_dtype": str(base.get_dtype_inference()),
+    }
+    return dm, adapter, identity
+
+
+_LEGACY_LORA_WARNED: set[str] = set()
+
+
+def check_identity(preset: CharacterPreset, identity: dict[str, str]):
+    for field in sorted(identity):
+        if preset.compatibility.get(field) != identity.get(field):
+            raise ValueError(f"Preset does not match {field}. Select the original model, adapter and precision, "
+                             "or create a separate preset.")
+    legacy = preset.compatibility.get("model_lora")
+    if legacy and legacy not in _LEGACY_LORA_WARNED:
+        _LEGACY_LORA_WARNED.add(legacy)
+        logging.warning(
+            "Preset was baked with the in-node LoRA patch %s. LoRA is no longer part of the compatibility "
+            "signature, so keep the upstream LoRA chain identical to reproduce that preset's look.", legacy)
+
+
+def _image_layout(image):
+    selections = image.selections
+    keep = torch.cat([indices for _, _, indices in selections]).unique(sorted=True)
+    return keep, selections
+
+
+@torch.no_grad()
+def bake(model, vae, adapter_path: Path, sources, token_budget: int) -> CharacterPreset:
+    return bake_prepared(model, vae, prepare_sources(sources), token_budget, model_identity(model, adapter_path))
+
+
+@torch.no_grad()
+def bake_prepared(model, vae, prepared, token_budget: int, verified_model) -> CharacterPreset:
+    import comfy.model_management as mm
+
+    layouts = [_image_layout(image) for image in prepared]
+    total = sum(keep.numel() for keep, _ in layouts)
+    if total > token_budget:
+        raise ValueError(
+            f"参考图合计需要 {total} tokens，但「预设总 token 预算」只有 {token_budget}。"
+            f"把该参数改成 {total} 以上（例如 {((total + 2047) // 2048) * 2048}），"
+            "或减少参考图 / 缩小选区、改用局部特写遮罩后再试。"
+        )
+    dm, adapter, identity = verified_model
+    dtype = model.model.get_dtype_inference()
+    out = torch.empty((1, adapter.layers, 2, total, adapter.dim), dtype=dtype, device="cpu")
+    RT.STORE.clear()
+    RT.install(dm)
+    outputs = []
+    offset = 0
+    # The VAE can change which models are resident. Reload the MOSS model after each encode.
+    for image, (keep, selections) in zip(prepared, layouts):
+        latent = model.model.process_latent_in(vae.encode(image.pixels[..., :3]))
+        grid = (image.pixels.shape[1] // 16, image.pixels.shape[2] // 16)
+        if latent.shape != (1, dm.latent_channels, *grid):
+            raise ValueError("Connect the FLUX.2 VAE matched to MOSS-Image.")
+        mm.load_models_gpu([model])
+        end = offset + keep.numel()
+        reader = RT.Reader(adapter, [RT.Reference(latent, keep)])
+        cache = reader.encode(dm, torch.device(model.load_device), dtype)
+        out[:, :, :, offset:end].copy_(cache.kv)
+        del cache
+        for name, weight, indices in selections:
+            outputs.append(FeatureSource(name, torch.searchsorted(keep, indices) + offset, weight))
+        offset = end
+    return CharacterPreset(out, tuple(outputs), identity)
+
+
+def compile_groups(preset: CharacterPreset, controls, mode: str):
+    by_name = defaultdict(list)
+    for source in preset.sources:
+        by_name[source.name].append(source)
+    options = {control.name: control for control in controls}
+    unknown = sorted(options.keys() - by_name.keys())
+    if unknown:
+        raise ValueError(f"Unknown feature names: {', '.join(unknown)}. Preset groups: {', '.join(by_name)}")
+    if mode == "joint":
+        if controls:
+            raise ValueError("Joint comparison mode uses all sources together. Use grouped mode for controls.")
+        indices = torch.cat([s.indices for s in preset.sources]).unique(sorted=True)
+        return ((indices, None, 1.0, None),)
+
+    groups = []
+    for name, sources in by_name.items():
+        control = options.get(name)
+        strength, mask = (control.strength, control.mask) if control is not None else (1.0, None)
+        if strength == 0:
+            continue
+        indices = torch.cat([source.indices for source in sources])
+        # Normalize each source's prior by its token count. Duplicate locations share one entry.
+        masses = torch.cat([
+            torch.full((source.indices.numel(),), source.weight / source.indices.numel(), dtype=torch.float64)
+            for source in sources
+        ])
+        unique, positions = indices.unique(sorted=True, return_inverse=True)
+        mass = torch.zeros(unique.numel(), dtype=masses.dtype).scatter_add_(0, positions, masses)
+        bias = None if bool((mass == mass[0]).all()) else (mass / mass.max()).log().float()
+        groups.append((unique, bias, strength, mask))
+    return tuple(groups)
+
+
+class _GroupRun(RT._Run):
+    def __init__(self, ops, cache, draw, lam, hw, uncond_scale, groups):
+        super().__init__(ops, cache, draw, lam, None, hw[0] * hw[1], uncond_scale)
+        self.groups = groups
+
+    def read(self, q, k, v, layer):
+        return blend_prepared(q, k, v, self.lam[layer], self.groups)
+
+
+KV_AUTO = "自动"
+KV_STREAM = "逐层加载（低显存）"
+KV_RESIDENT = "显存常驻（较快）"
+KV_MODES = [KV_AUTO, KV_STREAM, KV_RESIDENT]
+KV_STREAM_THRESHOLD = 1024 ** 3
+
+
+class PresetReader(RT.Reader):
+    def __init__(self, model, adapter, preset, revision, groups, strength, fidelity,
+                 allow_native_reference=False, kv_mode=KV_AUTO):
+        super().__init__(adapter, (), strength=strength, uncond_scale=1.0 - fidelity, base_model=model.model)
+        self.preset = preset
+        self.revision = revision
+        self.groups = groups
+        self.allow_native_reference = allow_native_reference
+        self.model_patches_uuid = model.patches_uuid
+        self.visible_tokens = torch.cat([group[0] for group in groups]).unique(sorted=True)
+        self.kv_layer_bytes = int(2 * self.visible_tokens.numel() * preset.kv.shape[-1] * preset.kv.element_size())
+        self.kv_total_bytes = self.kv_layer_bytes * preset.kv.shape[1]
+        self.stream_kv = kv_mode == KV_STREAM or (kv_mode == KV_AUTO and self.kv_total_bytes >= KV_STREAM_THRESHOLD)
+        self.streaming_active = False
+        self.groups = tuple(
+            (torch.searchsorted(self.visible_tokens, indices), bias, gain, mask)
+            for indices, bias, gain, mask in groups
+        )
+        self._prepared_key = None
+        self._prepared_groups = ()
+
+    @property
+    def active(self) -> bool:
+        return self.strength > 0
+
+    def cache_for(self, dm, x, transformer_options=None):
+        current = self._weights_uuid()
+        if current is not None and current != self.model_patches_uuid:
+            raise RuntimeError("Model weights changed after loading the character preset.")
+        if str(x.dtype) != self.preset.compatibility["inference_dtype"]:
+            raise RuntimeError("Sampling precision differs from the character preset. Bake it at this precision.")
+        if self.adapter.token != self.revision[1]:
+            raise RuntimeError("The adapter file changed after loading the character preset.")
+        stored = self.preset.kv
+        indices = None if self.visible_tokens.numel() == stored.shape[3] else self.visible_tokens
+        heads = dm.layers[0].num_heads
+        axes = tuple(getattr(dm, "rope_axes_dim", ()) or [stored.shape[-1] // heads // 4] * 4)
+        self.streaming_active = self.stream_kv and x.device.type != "cpu"
+        if self.streaming_active:
+            RT.STORE.clear()
+            return RT.LayerReferenceCache(stored, indices, heads, axes, x.device, x.dtype)
+        key = (self.revision, tuple(self.visible_tokens.tolist()), RT.model_token(dm), str(x.device), x.dtype)
+        cache = RT.STORE.get(key)
+        if cache is None:
+            RT.STORE.clear()
+            if indices is not None:
+                stored = stored.index_select(3, indices)
+            # RefCache rotates its copy in place, including when running on CPU.
+            kv = stored.to(device=x.device, dtype=x.dtype, copy=True)
+            cache = RT.RefCache(kv, (kv.shape[3],), heads, axes)
+            RT.STORE.put(key, cache)
+        return cache
+
+    def make_run(self, cache, draw, x):
+        hw = tuple(x.shape[-2:])
+        key = (hw, x.device, x.dtype)
+        if self._prepared_key != key:
+            self._prepared_groups = prepare_groups(self.groups, hw, x.device, x.dtype)
+            self._prepared_key = key
+        return _GroupRun(self._get_ops(), cache, draw, self._lam_on(x.device), hw,
+                         self.uncond_scale, self._prepared_groups)
+
+
+def validate_controls(strength: float, fidelity: float):
+    if not math.isfinite(strength) or not 0 <= strength <= 2:
+        raise ValueError("Strength must be between 0 and 2.")
+    if not math.isfinite(fidelity) or not 0 <= fidelity <= 1:
+        raise ValueError("Fidelity must be between 0 and 1.")

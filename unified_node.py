@@ -1,0 +1,315 @@
+from __future__ import annotations
+
+import torch
+import logging
+from comfy_api.latest import io, ui
+
+from ._snapref.core import runtime as RT
+from .feature_annotations import Control
+from .feature_scope import MossScope, apply_scope, compatible_scope, select_subject_scope
+from .scope_policy import KEEP_UNPAINTED, LOCAL_MODE, ONLY_DRAWN, TEXT_MODE, select_scoped_controls
+from .scope_draft import draft_latent
+from .pose_protection import align_protection, protect_controls, retain_protected_pixels
+from .semantic_weights import recommend_weights
+from .feature_prompts import fill_preset_prompts, load_preset_prompts, merge_positive_prompt, resolve_prompts
+from .model_bridge import KV_AUTO, KV_MODES, KV_RESIDENT, KV_STREAM, PresetReader, compile_groups, file_revision, model_identity, validate_controls
+from .moss_refs import MossRefs, read_payload
+from .nodes import _choices, _directories, _existing
+from .reference_cards import collect_card_sources, parse_cards
+from .reference_appearance import describe_sources
+from .reference_slots import apply_preset_strengths
+from .scope_conflicts import restore_muted_scope_features, scope_repair_message
+from .unified_presets import NEW_PRESET, preset_path, update_preset
+from .workflow_stage import requested_stage_inputs, require_saved_preset
+from .project_mode import EXPERIMENTAL_MODE, SIMPLE_MODE, SUBJECT, subject_preset
+
+
+class MossCharacterPresetImage(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        import comfy.samplers as samplers
+
+        preset_dir, adapter_dir = _directories()
+        available = [p.name for p in sorted(preset_dir.glob("*.safetensors")) if p.is_file()]
+        return io.Schema(
+            node_id="MossCharacterPresetImage",
+            display_name="MOSS 角色预设生图",
+            category="MOSS Character",
+            description="先从参考图提取特征并保存预设，然后选择已保存的预设，连接作用域并生图。普通生图只读预设。",
+            is_output_node=True,
+            inputs=[
+                io.Model.Input("model", display_name="MOSS-Image 模型"),
+                io.Clip.Input("clip", display_name="MOSS 文本编码器"),
+                io.Vae.Input("vae", display_name="FLUX.2 VAE"),
+                io.Model.Input("lora", optional=True, display_name="LoRA"),
+                MossRefs.Input("reference", lazy=True, optional=True, display_name="图片"),
+                io.Combo.Input("preset", [NEW_PRESET, *available], display_name="角色预设"),
+                io.String.Input("new_name", default="Mira", display_name="新建名称"),
+                io.Combo.Input("adapter", _choices(adapter_dir), display_name="SnapRef 适配器"),
+                io.String.Input("prompt", multiline=True, display_name="提示词"),
+                io.String.Input("negative_prompt", multiline=True, default="", display_name="负面提示词"),
+                io.Int.Input("width", default=832, min=16, max=8192, step=16, display_name="宽度"),
+                io.Int.Input("height", default=1216, min=16, max=8192, step=16, display_name="高度"),
+                io.Int.Input("seed", default=42, min=0, max=0xffffffffffffffff, control_after_generate=True,
+                             display_name="种子"),
+                io.Int.Input("steps", default=28, min=1, max=100, display_name="采样步数"),
+                io.Float.Input("cfg", default=4.0, min=0.0, max=30.0, step=0.1, display_name="CFG"),
+                io.Combo.Input("sampler", list(samplers.KSampler.SAMPLERS), default="euler", advanced=True,
+                               display_name="采样器"),
+                io.Combo.Input("scheduler", list(samplers.KSampler.SCHEDULERS), default="simple", advanced=True,
+                               display_name="调度器"),
+                io.Boolean.Input("skip_layer", default=True, advanced=True, display_name="跳层引导"),
+                io.Float.Input("strength", default=1.0, min=0.0, max=2.0, step=0.05, display_name="参考强度"),
+                io.Float.Input("fidelity", default=1.0, min=0.0, max=1.0, step=0.05, display_name="参考保真"),
+                io.Int.Input("token_per_image", default=512, min=64, max=8192, step=32,
+                             advanced=True, display_name="Token/张"),
+                io.String.Input("preset_strengths", default="{}", optional=True, advanced=True,
+                                display_name="预设特征强度数据"),
+                io.Boolean.Input("warmup", default=False, optional=True, advanced=True, display_name="提取并保存预设"),
+                io.Boolean.Input("temporary", default=False, optional=True, display_name="临时使用参考图（不保存）"),
+                io.String.Input("feature_prompts", default="{}", optional=True, advanced=True,
+                                display_name="预设特征提示词数据"),
+                io.Combo.Input("semantic_weight_mode", ["手动", "MOSS 智能调权（实验）"], default="手动",
+                               optional=True, display_name="特征权重模式"),
+                MossScope.Input("feature_scope", lazy=True, optional=True, display_name="特征作用域"),
+                io.Combo.Input("project_mode", [EXPERIMENTAL_MODE, SIMPLE_MODE], default=EXPERIMENTAL_MODE,
+                               optional=True, display_name="项目模式"),
+                io.Conditioning.Input("pose_positive", optional=True, lazy=True, display_name="骨架正面条件"),
+                io.Conditioning.Input("pose_negative", optional=True, lazy=True, display_name="骨架负面条件"),
+                io.Image.Input("pose_image", optional=True, lazy=True, display_name="骨架图（自动读取预设外观）"),
+                io.Combo.Input("kv_mode", KV_MODES, default=KV_AUTO, optional=True, advanced=True,
+                               display_name="预设显存模式"),
+            ],
+            outputs=[io.Image.Output(display_name="图片")],
+        )
+
+    @classmethod
+    def check_lazy_status(cls, preset=None, warmup=False, temporary=False,
+                          reference=..., feature_scope=..., pose_positive=..., pose_negative=..., pose_image=..., **kwargs):
+        needed = requested_stage_inputs(new_preset=preset == NEW_PRESET, saving=warmup, temporary=temporary,
+                                        reference=reference, feature_scope=feature_scope)
+        if not warmup and preset != NEW_PRESET:
+            needed += [name for name, value in (("pose_positive", pose_positive), ("pose_negative", pose_negative),
+                                                ("pose_image", pose_image))
+                       if value is None]
+        return needed
+
+    @classmethod
+    def fingerprint_inputs(cls, preset=None, new_name=None, adapter=None, reference=None, **kwargs):
+        preset_dir, adapter_dir = _directories()
+        try:
+            paths = [preset_path(preset_dir, preset, new_name), _existing(adapter_dir, adapter)]
+            revisions = tuple((str(path), file_revision(path) if path.is_file() else None) for path in paths)
+            payload = reference if isinstance(reference, dict) else {}
+            prompts = load_preset_prompts(preset_dir, paths[0].name)
+            return revisions, tuple(payload.get("revisions") or ()), tuple(sorted(prompts.items()))
+        except (AttributeError, TypeError, ValueError, OSError):
+            return float("nan")
+
+    @classmethod
+    def execute(cls, model, clip, vae, preset, new_name, adapter, prompt, negative_prompt,
+                width, height, seed, steps, cfg, sampler, scheduler,
+                skip_layer, strength, fidelity, token_per_image, preset_strengths="{}",
+                warmup=False, lora=None, reference=None, temporary=False,
+                feature_prompts="{}", semantic_weight_mode="手动", feature_scope=None,
+                project_mode=EXPERIMENTAL_MODE, pose_positive=None, pose_negative=None, pose_image=None,
+                kv_mode=KV_AUTO) -> io.NodeOutput:
+        import comfy.model_management as mm
+        from comfy_extras.nodes_slg import SkipLayerGuidanceDiTSimple
+        from nodes import CLIPTextEncode, VAEDecode, common_ksampler
+
+        require_saved_preset(new_preset=preset == NEW_PRESET, saving=warmup)
+        if not warmup:
+            validate_controls(strength, fidelity)
+            if width < 16 or height < 16 or width % 16 or height % 16:
+                raise ValueError("宽、高至少为 16，且必须为 16 的倍数。")
+        cards, images, masks = read_payload(reference if warmup or temporary else None)
+        simple = project_mode == SIMPLE_MODE
+        if simple and (warmup or temporary) and preset != NEW_PRESET:
+            raise ValueError("请在简略模式下选择新建预设来提取主体，避免把主体写入已有的多特征预设。")
+        sources = collect_card_sources(cards, images, masks, subject_only=simple) if cards or (simple and images) else ()
+        if (warmup or temporary) and not sources:
+            raise ValueError("请先连接参考图，启用图片并选择要保存的特征。")
+        preset_dir, adapter_dir = _directories()
+        target = preset_path(preset_dir, preset, new_name)
+        path = _existing(adapter_dir, adapter)
+        sample_model = lora if lora is not None else model
+        dm, loaded_adapter, identity = model_identity(sample_model, path)
+        stored, revision = update_preset(target, preset == NEW_PRESET, sample_model, vae,
+                                         (dm, loaded_adapter, identity), sources, None, token_per_image,
+                                         persist=warmup)
+        if warmup:
+            import folder_paths
+            from comfy_execution.graph import ExecutionBlocker
+            info = {"moss_saved": [target.name]}
+            existing = load_preset_prompts(preset_dir, target.name)
+            pending = [source for source in sources if source.name not in existing]
+            if pending:
+                try:
+                    descriptions = describe_sources(pending, folder_paths.models_dir, adapter_dir.parent)
+                    added = fill_preset_prompts(preset_dir, target.name, descriptions)
+                    if added:
+                        info["moss_appearance_saved"] = [added]
+                    elif not descriptions:
+                        info["moss_appearance_notice"] = ["参考图中未识别到可靠的外观标签。"]
+                except (RuntimeError, OSError) as exc:
+                    logging.warning("MOSS saved %s without reference descriptions: %s", target.name, exc)
+                    info["moss_appearance_notice"] = [str(exc)]
+            return io.NodeOutput(ExecutionBlocker(None), ui=info)
+        supplied_conditions = pose_positive is not None or pose_negative is not None
+        direct_pose = pose_image is not None or supplied_conditions
+        if pose_image is not None and supplied_conditions:
+            raise ValueError("请在「骨架图」和已编码的骨架条件之间选择一种接法。")
+        if supplied_conditions and (pose_positive is None or pose_negative is None):
+            raise ValueError("同次采样需要同时连接骨架正面和负面条件。")
+        skipped_scope = ()
+        if simple:
+            stored, original = subject_preset(stored)
+            requested_scope = feature_scope
+            feature_scope = select_subject_scope(feature_scope, original)
+            if requested_scope and feature_scope is None:
+                skipped_scope = tuple(requested_scope)
+        elif getattr(feature_scope, "subject", None) is not None and not feature_scope:
+            feature_scope = None
+            skipped_scope = (SUBJECT,)
+        else:
+            feature_scope, skipped_scope = compatible_scope(feature_scope, stored.sources)
+        controls = ([Control(SUBJECT, 1.0, None)] if simple else
+                    apply_preset_strengths(preset_strengths or "{}", target.name, stored.sources, ()))
+        manual_strengths = {control.name: control.strength for control in controls}
+        controls = apply_scope(controls, stored.sources, feature_scope, width, height)
+        draft = getattr(feature_scope, "layout", None)
+        if direct_pose and draft is not None:
+            raise ValueError("请把作用域切到「仅蒙版（文生图）」后，再使用骨架条件。")
+        scope_autofixed = ()
+        if feature_scope:
+            manual_strengths, controls, scope_autofixed = restore_muted_scope_features(
+                feature_scope, manual_strengths, controls)
+        if draft is not None:
+            if strength <= 0:
+                raise ValueError("局部重绘未启动：生图节点的「参考强度」为 0。请把「参考强度」调到 1.0 左右，"
+                                 "或在作用域节点里移除局部重绘底图。")
+        semantic_report = None
+        if not simple and semantic_weight_mode == "MOSS 智能调权（实验）":
+            base = {control.name: control for control in controls}
+            semantic_report = recommend_weights(clip, prompt, (source.name for source in stored.sources))
+            controls = []
+            for name, judgment in semantic_report.items():
+                previous = base.get(name)
+                weight = (previous.strength if previous else 1.0) * judgment["coefficient"]
+                judgment["weight"] = round(weight, 4)
+                controls.append(Control(name, weight, previous.mask if previous else None))
+        only_drawn = bool(getattr(feature_scope, "only_drawn", False))
+        weights = getattr(feature_scope, "layer_weights", None)
+        keep_unpainted = draft is None and not only_drawn
+        if weights is not None:
+            known = {control.name: control for control in controls}
+            names = dict.fromkeys(source.name for source in stored.sources)
+            default_gain = 1.0 if keep_unpainted else 0.0
+            controls = select_scoped_controls(
+                [known.get(name, Control(name, default_gain, None)) for name in names],
+                weights, feature_scope.claimed, keep_unpainted, manual_strengths, semantic_report,
+            )
+        protected = getattr(feature_scope, "pose_protected", None)
+        controls = protect_controls(controls, protected)
+        scoped_controls = [control for control in controls
+                           if feature_scope and control.name in feature_scope and control.mask is not None
+                           and control.strength > 0 and strength > 0]
+        active_masks = [control.mask for control in scoped_controls]
+        if (draft is not None or only_drawn) and not scoped_controls:
+            if strength <= 0:
+                raise ValueError("生图节点的总参考强度为 0，请先恢复参考强度。")
+            for name in feature_scope:
+                judgment = (semantic_report or {}).get(name)
+                if judgment and judgment.get("reason") in {"明确排除", "明确替换"}:
+                    raise ValueError(f"提示词{judgment['reason']}「{name}」，但作用域里启用了这个图层。"
+                                     f"请删除提示词中对「{name}」的否定描述，或在作用域里关闭该图层。")
+            if protected is not None:
+                raise ValueError("动作保护层覆盖了全部有效重绘区域。请留出要改动的部位。")
+            raise ValueError("当前没有能参与重绘的图层。请确认作用域图层已启用且强度大于 0，并检查生图节点的特征权重。")
+        positive_prompt = prompt
+        if not simple:
+            feature_prompt_map = resolve_prompts(preset_dir, target.name, feature_prompts)
+            positive_prompt = merge_positive_prompt(prompt, feature_prompt_map, stored.sources, controls)
+        groups = compile_groups(stored, controls, "grouped")
+        reader = None
+        if groups and strength > 0:
+            RT.hook_memory_release()
+            reader = PresetReader(sample_model, loaded_adapter, stored, revision, groups, strength,
+                                  fidelity, allow_native_reference=direct_pose, kv_mode=kv_mode)
+            sample_model = reader.patch(sample_model)
+        if skip_layer:
+            sample_model = SkipLayerGuidanceDiTSimple.execute(sample_model, 0.0, 1.0, "", "22").result[0]
+        appearance_prompt = None
+        if pose_image is not None:
+            from comfy_extras.nodes_moss_image import TextEncodeMOSSImageEdit
+            from comfy.utils import common_upscale
+
+            saved_appearance = load_preset_prompts(preset_dir, target.name)
+            saved_appearance.update(resolve_prompts(preset_dir, target.name, feature_prompts))
+            if simple and original in saved_appearance:
+                saved_appearance[SUBJECT] = saved_appearance[original]
+            appearance_prompt = merge_positive_prompt(prompt.strip() or "single character, follow the skeleton pose",
+                                                       saved_appearance, stored.sources, controls)
+            scaled = common_upscale(pose_image.movedim(-1, 1), width, height, "nearest-exact", "disabled")
+            images = {"image_0": scaled.movedim(1, -1)}
+            positive = TextEncodeMOSSImageEdit.execute(clip, appearance_prompt, "ai-toolkit", images, vae).result[0]
+            negative = TextEncodeMOSSImageEdit.execute(clip, negative_prompt, "ai-toolkit", images, vae).result[0]
+        elif direct_pose:
+            positive, negative = pose_positive, pose_negative
+        else:
+            encode = CLIPTextEncode()
+            positive = encode.encode(clip, positive_prompt)[0]
+            negative = encode.encode(clip, negative_prompt)[0]
+        locked = None
+        if draft is None:
+            empty = torch.zeros((1, dm.latent_channels, height // 16, width // 16),
+                                device=mm.intermediate_device())
+            latent, denoise, blend = {"samples": empty}, 1.0, None
+        else:
+            draft, blend, latent = draft_latent(vae, draft, active_masks, width, height)
+            if protected is not None:
+                locked = align_protection(protected, width, height)
+                blend = blend.masked_fill(locked, 0)
+                latent["noise_mask"] = blend[..., 0].contiguous()
+            denoise = feature_scope.denoise
+        sampled, = common_ksampler(sample_model, seed, steps, cfg, sampler, scheduler,
+                                   positive, negative, latent, denoise=denoise)
+        result, = VAEDecode().decode(vae, sampled)
+        if blend is not None:
+            result = retain_protected_pixels(draft, result, blend, locked)
+        preview = ui.PreviewImage(result)
+        if semantic_report is not None or feature_scope or simple or skipped_scope or direct_pose or reader:
+            payload = preview.as_dict()
+            payload["moss_project_mode"] = [project_mode]
+            if reader:
+                payload["moss_kv_cache"] = [{"mode": KV_STREAM if reader.streaming_active else KV_RESIDENT,
+                                            "total_bytes": reader.kv_total_bytes,
+                                            "layer_bytes": reader.kv_layer_bytes}]
+            if direct_pose:
+                payload["moss_direct_pose"] = [True]
+            if appearance_prompt is not None:
+                payload["moss_appearance_prompt"] = [appearance_prompt]
+            if semantic_report is not None:
+                payload["moss_semantic_weights"] = [semantic_report]
+            if feature_scope:
+                payload["moss_scope_mode"] = [LOCAL_MODE if draft is not None else TEXT_MODE]
+                payload["moss_unpainted_mode"] = [KEEP_UNPAINTED if keep_unpainted else ONLY_DRAWN]
+                payload["moss_scoped_features"] = [control.name for control in scoped_controls]
+                payload["moss_scope_strengths"] = [{control.name: control.strength for control in scoped_controls}]
+            if locked is not None:
+                payload["moss_pose_locked_pixels"] = [int(locked.sum())]
+            notices = []
+            if skipped_scope:
+                skipped = "、".join(skipped_scope)
+                notices.append(f"已跳过当前预设不使用的作用域：{skipped}。")
+                if feature_scope is None:
+                    notices.append("没有匹配的作用域，本次按提示词和当前预设整图生成。")
+            if scope_autofixed:
+                notices.append(scope_repair_message(scope_autofixed))
+                payload["moss_scope_autofixed"] = [{"preset": target.name,
+                                                    "features": list(scope_autofixed)}]
+            if notices:
+                payload["moss_scope_notice"] = ["".join(notices)]
+            return io.NodeOutput(result, ui=payload)
+        return io.NodeOutput(result, ui=preview)

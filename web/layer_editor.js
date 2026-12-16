@@ -1,0 +1,538 @@
+// web/layer_editor.js
+const MAX_SCREEN_SIDE = 1280;
+const MAX_EDIT_SIDE = 2048;
+const MAX_HISTORY = 12;
+
+function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+
+function makeCanvas(w, h) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  return c;
+}
+
+function canvasToRaw(canvas) {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const d = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  const out = new Uint8Array(canvas.width * canvas.height);
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) out[j] = d[i];
+  return out;
+}
+
+function rawToCanvas(raw, w, h) {
+  const c = makeCanvas(w, h);
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+  for (let i = 0, j = 0; j < raw.length; i += 4, j++) {
+    const v = raw[j];
+    d[i] = v; d[i + 1] = v; d[i + 2] = v; d[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+function rawToBase64(raw, w, h) {
+  const c = rawToCanvas(raw, w, h);
+  return c.toDataURL('image/png').split(',')[1];
+}
+
+function base64ToRaw(b64, w, h) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const c = makeCanvas(w, h);
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvasToRaw(c));
+      } catch (e) { reject(e); }
+    };
+    img.onerror = () => reject(new Error('图层图像解码失败'));
+    img.src = b64.startsWith("data:") ? b64 : "data:image/png;base64," + b64;
+  });
+}
+
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('源图像加载失败: ' + url));
+    img.src = url;
+  });
+}
+
+function fitSize(w, h, maxSide) {
+  const s = Math.min(1, maxSide / Math.max(w, h));
+  return { w: Math.max(1, Math.round(w * s)), h: Math.max(1, Math.round(h * s)) };
+}
+
+export class LayerEditor {
+  constructor(card, canvas, toolbar, onClose, opts = {}) {
+    this.card = card;
+    this.canvas = canvas;
+    this.toolbar = toolbar;
+    this.onClose = onClose || (() => {});
+    this.imageUrl = opts.imageUrl || '';
+    this.paletteFor = opts.paletteFor || (() => '#ff0000');
+    this.initialBox = opts.initialBox;
+    this.fitViewportHeight = opts.fitViewportHeight;
+    this.maskOnly = false;
+    this.selected = 0;
+    this.readOnly = false;
+    this.tool = 'paint';
+    this.brushSize = 12;
+    this.zoom = 1;
+    this.locked = new Set();
+    this.hidden = new Set();
+    this.subtract = new Map();
+    this.previewExtract = false;
+    this.history = [];
+    this.future = [];
+    this.migrated = !card.layers && Boolean(card.paint);
+    this.dirty = false;
+    this.destroyed = false;
+    this.abort = new AbortController();
+    this._pointer = null;
+    this._states = new Map();
+    this._screen = { w: 0, h: 0 };
+    this._edit = { w: 0, h: 0 };
+    this._source = null;
+    this._ready = false;
+
+  }
+
+  async load() {
+    this._buildDom();
+    await this._loadSource();
+    await this._loadLayers();
+    if (this.destroyed) return;
+    this._ready = true;
+    this._bindEvents();
+    this._renderAll();
+  }
+
+  _buildDom() {
+    if (this.readOnly) return;
+    this.toolbar.classList.add('mcr-toolbar');
+    this.toolbar.innerHTML = '';
+    this._controls = document.createElement('div');
+    this._controls.className = 'mcr-controls';
+    this.toolbar.appendChild(this._controls);
+
+    this._layerList = document.createElement('div');
+    this._layerList.className = 'mcr-layer-list';
+    this.toolbar.appendChild(this._layerList);
+
+    this._status = document.createElement('div');
+    this._status.className = 'mcr-status';
+    this.toolbar.appendChild(this._status);
+
+    this._status.setAttribute("role", "status");
+    this.canvas.style.touchAction = "none";
+  }
+
+  async _loadSource() {
+    if (!this.imageUrl) throw new Error('缺少 imageUrl');
+    const img = await loadImage(this.imageUrl(this.card.file));
+    const screen = fitSize(img.naturalWidth, img.naturalHeight, MAX_SCREEN_SIDE);
+    const edit = fitSize(img.naturalWidth, img.naturalHeight, MAX_EDIT_SIDE);
+    this._screen = screen;
+    this._edit = edit;
+    this._source = img;
+    this.canvas.width = screen.w;
+    this.canvas.height = screen.h;
+  }
+
+  async _loadLayers() {
+    const layers = this.card.layers;
+    const {w, h} = this._edit;
+    const legacy = !layers && this.card.paint ? await base64ToRaw(this.card.paint, w, h) : null;
+    for (const [index, feature] of this.card.features.entries()) {
+      const png = layers && Object.hasOwn(layers, feature.name) && layers[feature.name];
+      let raw = png ? await base64ToRaw(png, w, h)
+        : legacy ? Uint8Array.from(legacy, label => label === index + 1 ? 255 : 0) : null;
+      if (!raw && index === 0 && this.initialBox) {
+        const [left, top, right, bottom] = this.initialBox;
+        raw = new Uint8Array(w * h);
+        for (let y = Math.floor(top * h); y < Math.ceil(bottom * h); y++) {
+          raw.fill(255, y * w + Math.floor(left * w), y * w + Math.ceil(right * w));
+        }
+      }
+      this._states.set(feature.name, {raw, dirty: false});
+      this.subtract.set(feature.name, new Set(feature.subtract || []));
+    }
+  }
+
+  _bindEvents() {
+    const sig = { signal: this.abort.signal };
+    const c = this.canvas;
+    c.addEventListener('pointerdown', e => this._onPointerDown(e), sig);
+    c.addEventListener('pointermove', e => this._onPointerMove(e), sig);
+    c.addEventListener('pointerup', e => this._onPointerUp(e), sig);
+    c.addEventListener('pointercancel', e => this._onPointerUp(e), sig);
+    c.addEventListener('contextmenu', e => e.preventDefault(), sig);
+    c.addEventListener("lostpointercapture", e => this._onPointerUp(e), sig);
+  }
+
+  _toEditCoords(ev) {
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = (ev.clientX - rect.left) / rect.width * this.canvas.width;
+    const sy = (ev.clientY - rect.top) / rect.height * this.canvas.height;
+    const ex = clamp(Math.floor(sx / this.canvas.width * this._edit.w), 0, this._edit.w - 1);
+    const ey = clamp(Math.floor(sy / this.canvas.height * this._edit.h), 0, this._edit.h - 1);
+    return { x: ex, y: ey };
+  }
+
+  _onPointerDown(ev) {
+    if (!this._ready || this.readOnly || this.previewExtract || this._pointer || ev.button === 1) return;
+    const f = this._currentFeature();
+    if (!f || this.readOnly || this.previewExtract || this._pointer) return;
+    if (this.locked.has(f.name)) { this._status.textContent = '当前图层已锁定'; return; }
+    this._pushHistory(f.name);
+    const p = this._toEditCoords(ev);
+    this._pointer = { id: ev.pointerId, last: p, erase: ev.button === 2 || this.tool === 'erase' };
+    this.canvas.setPointerCapture(ev.pointerId);
+    this._paintAt(p.x, p.y, this._pointer.erase);
+    this.render();
+  }
+
+  _onPointerMove(ev) {
+    if (this._pointer?.id !== ev.pointerId) return;
+    const p = this._toEditCoords(ev);
+    this._paintLine(this._pointer.last, p, this._pointer.erase);
+    this._pointer.last = p;
+    this.render();
+  }
+
+  _onPointerUp(ev) {
+    if (this._pointer?.id !== ev.pointerId) return;
+    this._pointer = null;
+    this.commit();
+  }
+
+  _currentFeature() {
+    const features = this.card.features || [];
+    return features[this.selected] || null;
+  }
+
+  _paintAt(x, y, erase) {
+    const f = this._currentFeature();
+    if (!f) return;
+    const st = this._states.get(f.name);
+    if (!st.raw) st.raw = new Uint8Array(this._edit.w * this._edit.h);
+    const r = Math.max(1, Math.floor(this.brushSize / 2));
+    const w = this._edit.w, h = this._edit.h;
+    const val = erase ? 0 : 255;
+    for (let dy = -r; dy <= r; dy++) {
+      const yy = y + dy;
+      if (yy < 0 || yy >= h) continue;
+      for (let dx = -r; dx <= r; dx++) {
+        if (dx * dx + dy * dy > r * r) continue;
+        const xx = x + dx;
+        if (xx < 0 || xx >= w) continue;
+        st.raw[yy * w + xx] = val;
+      }
+    }
+    st.dirty = true;
+    this.dirty = true;
+  }
+
+  _paintLine(a, b, erase) {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const steps = Math.max(Math.abs(dx), Math.abs(dy), 1);
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      this._paintAt(Math.round(a.x + dx * t), Math.round(a.y + dy * t), erase);
+    }
+  }
+
+  _pushHistory(name) {
+    this.future.length = 0;
+    this.history.push({name, raw: this._states.get(name).raw?.slice() || null});
+    if (this.history.length > MAX_HISTORY) this.history.shift();
+  }
+
+  undo() { this._restoreHistory(this.history, this.future); }
+  redo() { this._restoreHistory(this.future, this.history); }
+
+  async replaceLayerMask(name, png) {
+    const state = this._states.get(name);
+    if (!this._ready || this.destroyed || !state) return false;
+    if (this.locked.has(name)) throw new Error("请先解锁主体图层。");
+    const raw = png ? await base64ToRaw(png, this._edit.w, this._edit.h) : null;
+    if (this.destroyed) return false;
+    this._pushHistory(name);
+    state.raw = raw;
+    state.dirty = true;
+    this.dirty = true;
+    this._renderAll();
+    this.commit();
+    return true;
+  }
+
+  _restoreHistory(from, to) {
+    if (this.readOnly || this._pointer || !from.length) return;
+    const {name, raw} = from.at(-1);
+    if (this.locked.has(name)) return;
+    from.pop();
+    const state = this._states.get(name);
+    to.push({name, raw: state.raw});
+    state.raw = raw;
+    state.dirty = true;
+    this.dirty = true;
+    this.render();
+    this.commit();
+  }
+
+  _applyView() {
+    const width = this.zoom * 100 + "%";
+    this.canvas.style.width = this.fitViewportHeight
+      ? `min(${width}, ${this.fitViewportHeight * this._screen.w / this._screen.h * this.zoom}vh)`
+      : width;
+  }
+
+  _renderAll() {
+    if (!this._ready) return;
+    this._renderCanvas();
+    if (!this.readOnly) this.renderToolbar();
+    this._applyView();
+  }
+
+  _renderCanvas() {
+    const {width, height} = this.canvas;
+    const ctx = this.canvas.getContext("2d", {willReadFrequently: true});
+    ctx.clearRect(0, 0, width, height);
+    if (!this.maskOnly) ctx.drawImage(this._source, 0, 0, width, height);
+    const image = ctx.getImageData(0, 0, width, height);
+    const current = this._currentFeature();
+    const {w, h} = this._edit;
+    for (const [index, f] of this.card.features.entries()) {
+      if (this.previewExtract ? f !== current : this.hidden.has(f.name)) continue;
+      const raw = this.previewExtract ? this._effectiveRaw(f.name) : this._states.get(f.name).raw;
+      if (!raw) continue;
+      const hex = parseInt(this.paletteFor(index).slice(1), 16);
+      const color = [hex >> 16, (hex >> 8) & 255, hex & 255];
+      for (let y = 0; y < height; y++) {
+        const sy = Math.floor(y * h / height) * w;
+        for (let x = 0; x < width; x++) {
+          if (!raw[sy + Math.floor(x * w / width)]) continue;
+          const off = (y * width + x) * 4;
+          const alpha = this.maskOnly && !image.data[off + 3] ? 1 : 0.55;
+          for (let k = 0; k < 3; k++) image.data[off + k] += alpha * (color[k] - image.data[off + k]);
+          image.data[off + 3] = 255;
+        }
+      }
+    }
+    ctx.putImageData(image, 0, 0);
+  }
+
+  _effectiveRaw(name) {
+    const st = this._states.get(name);
+    const feature = this.card.features.find(item => item.name === name);
+    const out = feature.mode === "whole" ? new Uint8Array(this._edit.w * this._edit.h).fill(255) : st.raw?.slice();
+    if (!out) return null;
+    const subs = this.subtract.get(name);
+    for (const other of subs) {
+      const os = this._states.get(other);
+      if (!os || !os.raw) continue;
+      for (let i = 0; i < out.length; i++) {
+        if (os.raw[i] > 127) out[i] = 0;
+      }
+    }
+    return out;
+  }
+
+  render() {
+    if (!this._ready) return;
+    this._renderCanvas();
+  }
+
+  renderToolbar() {
+    if (!this._controls || this.readOnly) return;
+    const features = this.card.features || [];
+    this._controls.innerHTML = '';
+    this._layerList.innerHTML = '';
+
+    const mkBtn = (label, fn, cls = 'mcr-mini-btn') => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = cls;
+      b.textContent = label;
+      b.addEventListener('click', fn);
+      return b;
+    };
+
+    this._controls.appendChild(mkBtn('撤销', () => this.undo()));
+    this._controls.appendChild(mkBtn('重做', () => this.redo()));
+    this._controls.appendChild(mkBtn(this.tool === 'paint' ? '画笔' : '橡皮', () => {
+      this.tool = this.tool === 'paint' ? 'erase' : 'paint';
+      this.renderToolbar();
+    }));
+    this._controls.appendChild(mkBtn('清除当前', () => this._clearCurrent()));
+
+
+    const sizeLabel = document.createElement('label');
+    sizeLabel.textContent = '笔刷 ';
+    const sizeInput = document.createElement('input');
+    sizeInput.type = 'range';
+    sizeInput.className = 'mcr-brush-size';
+    sizeInput.min = '1';
+    sizeInput.max = '80';
+    sizeInput.value = String(this.brushSize);
+    sizeInput.addEventListener('input', () => { this.brushSize = Number(sizeInput.value); });
+    sizeLabel.appendChild(sizeInput);
+    this._controls.appendChild(sizeLabel);
+
+    const zoomLabel = document.createElement('label');
+    zoomLabel.textContent = '缩放 ';
+    const zoomInput = document.createElement('input');
+    zoomInput.type = 'range';
+    zoomInput.className = 'mcr-zoom';
+    zoomInput.min = '1';
+    zoomInput.max = '4';
+    zoomInput.step = '0.05';
+    zoomInput.value = String(this.zoom);
+    zoomInput.addEventListener('input', () => {
+      this.zoom = Number(zoomInput.value);
+      this._applyView();
+    });
+    zoomLabel.appendChild(zoomInput);
+    this._controls.appendChild(zoomLabel);
+
+    const previewLabel = document.createElement('label');
+    const previewCb = document.createElement('input');
+    previewCb.type = 'checkbox';
+    previewCb.checked = this.previewExtract;
+    previewCb.addEventListener('change', () => {
+      this.previewExtract = previewCb.checked;
+      this._renderCanvas();
+    });
+    previewLabel.appendChild(previewCb);
+    previewLabel.appendChild(document.createTextNode('查看提取区域'));
+    this._controls.appendChild(previewLabel);
+
+    features.forEach((f, i) => {
+      const row = document.createElement('div');
+      row.className = 'mcr-layer' + (i === this.selected ? ' selected' : '');
+
+      const swatch = document.createElement('span');
+      swatch.className = 'mcr-swatch';
+      swatch.style.background = this.paletteFor(i);
+      swatch.style.display = 'inline-block';
+      swatch.style.width = '12px';
+      swatch.style.height = '12px';
+      row.appendChild(swatch);
+
+      const nameBtn = document.createElement('button');
+      nameBtn.type = 'button';
+      nameBtn.className = 'mcr-swatch';
+      nameBtn.style.background = this.paletteFor(i);
+      nameBtn.classList.toggle('is-active', i === this.selected);
+      nameBtn.textContent = f.name;
+      nameBtn.addEventListener('click', () => {
+        this.selected = i;
+        this._renderAll();
+      });
+      row.appendChild(nameBtn);
+
+      const eye = document.createElement('button');
+      eye.type = 'button';
+      eye.className = 'mcr-eye';
+      eye.textContent = this.hidden.has(f.name) ? '○' : '◉';
+      eye.title = '显示或隐藏「' + f.name + '」';
+      eye.addEventListener('click', () => {
+        if (this.hidden.has(f.name)) this.hidden.delete(f.name);
+        else this.hidden.add(f.name);
+        this._renderAll();
+      });
+      row.appendChild(eye);
+
+      const lock = document.createElement('button');
+      lock.type = 'button';
+      lock.className = 'mcr-mini-btn';
+      lock.textContent = this.locked.has(f.name) ? '已锁' : '锁定';
+      lock.addEventListener('click', () => {
+        if (this.locked.has(f.name)) this.locked.delete(f.name);
+        else this.locked.add(f.name);
+        this.renderToolbar();
+      });
+      row.appendChild(lock);
+
+      if (i === this.selected) {
+        const subWrap = document.createElement('span');
+        subWrap.className = 'mcr-subtract';
+        features.forEach(other => {
+          if (other.name === f.name) return;
+          const lbl = document.createElement('label');
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.checked = this.subtract.get(f.name).has(other.name);
+          cb.addEventListener('change', () => {
+            const set = this.subtract.get(f.name);
+            if (cb.checked) set.add(other.name); else set.delete(other.name);
+            f.subtract = [...set];
+            this.onClose(this.card);
+            this._renderCanvas();
+          });
+          lbl.appendChild(cb);
+          lbl.appendChild(document.createTextNode('提取时扣除 ' + other.name));
+          subWrap.appendChild(lbl);
+        });
+        row.appendChild(subWrap);
+      }
+
+      this._layerList.appendChild(row);
+    });
+
+    this._status.textContent = '蒙版随工作流保存';
+  }
+
+  _clearCurrent() {
+    const f = this._currentFeature();
+    if (!f) return;
+    if (this.locked.has(f.name)) { this._status.textContent = '当前图层已锁定'; return; }
+    this._ensureMigrated();
+    this._pushHistory();
+    const st = this._states.get(f.name);
+    st.raw = new Uint8Array(this._edit.w * this._edit.h);
+    st.dirty = true;
+    this.dirty = true;
+    this._renderAll();
+    this.commit();
+  }
+
+  commit() {
+    if (!this.dirty) return;
+    const layers = Object.assign(Object.create(null), this.card.layers);
+    const changed = new Set();
+    for (const feature of this.card.features) {
+      const state = this._states.get(feature.name);
+      if (!state.dirty && !this.migrated) continue;
+      if (state.raw?.some(Boolean)) layers[feature.name] = rawToBase64(state.raw, this._edit.w, this._edit.h);
+      else delete layers[feature.name];
+      if (state.dirty) changed.add(feature.name);
+      state.dirty = false;
+    }
+    for (const feature of this.card.features) {
+      if (changed.has(feature.name) || feature.subtract?.some(name => changed.has(name))) {
+        delete this.card.states?.[feature.name];
+        delete this.card.used?.[feature.name];
+      }
+    }
+    this.card.layers = layers;
+    this.card.paint = "";
+    this.migrated = false;
+    this.dirty = false;
+    this.onClose(this.card);
+  }
+
+  destroy() {
+    this.destroyed = true;
+    this.abort.abort();
+    this.commit();
+  }
+}
+

@@ -1,0 +1,88 @@
+.mcr-hint-host {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 190px;
+}
+.mcr-hint {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 10px 10px;
+  box-sizing: border-box;
+  color: #c8d2e0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  background: rgba(28, 33, 41, 0.92);
+  border-radius: 6px;
+  overflow: auto;
+}
+.mcr-hint-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mcr-hint-title { font-weight: 600; color: #d8e2f0; letter-spacing: 0.2px; }
+.mcr-hint-refresh,
+.mcr-hint-copy {
+  border: 1px solid #3d4a5c;
+  border-radius: 5px;
+  background: #2a323d;
+  color: #c8d2e0;
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.mcr-hint-refresh:hover,
+.mcr-hint-copy:hover { background: #333d4a; border-color: #4c5b6f; }
+.mcr-hint-body { display: flex; flex-direction: column; gap: 5px; }
+.mcr-hint-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mcr-hint-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #6b7684;
+}
+.mcr-hint-dot.is-ok { background: #3fb96b; box-shadow: 0 0 6px rgba(63, 185, 107, 0.55); }
+.mcr-hint-dot.is-missing { background: #d08a2e; box-shadow: 0 0 6px rgba(208, 138, 46, 0.5); }
+.mcr-hint-path span {
+  color: #9fb2c8;
+  font-size: 10.5px;
+  word-break: break-all;
+}
+
+.mcr-hint-models {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0 4px;
+}
+
+.mcr-hint-model-label {
+  color: #b9c9d9;
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+
+.mcr-mini-backend {
+  min-width: 88px;
+  max-width: 104px;
+}
+.mcr-hint-cmd {
+  display: block;
+  padding: 5px 7px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.34);
+  color: #a9c6e6;
+  font-size: 10px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.mcr-hint-copy { align-self: flex-start; }
+.mcr-hint-copy.is-hidden { display: none; }
+.mcr-hint-foot { color: #9aa3b2; font-size: 10.5px; }
+.mcr-hint-hint { color: #7f8a99; font-size: 10px; }
