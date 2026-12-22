@@ -145,6 +145,10 @@
 .mcr-preset-bar { padding: 8px; gap: 6px; }
 .mcr-toolbar { display: flex; flex-direction: column; gap: 6px; }
 .mcr-toolbar-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.mcr-mode-row { gap: 4px; }
+.mcr-mode-row .mcr-toolbar-label { min-width: 30px; }
+.mcr-panel .mcr-mode-btn { flex: 1 1 0; height: 30px; font-weight: 600; background: var(--mcr-field); border-color: var(--mcr-border); }
+.mcr-panel .mcr-mode-btn.is-active { background: #245b53; border-color: #41897b; color: #e7fff9; box-shadow: 0 0 0 1px #41897b inset; }
 .mcr-toolbar-label { color: var(--mcr-muted); font-size: 12px; }
 .mcr-toolbar-select, .mcr-toolbar-text {
   flex: 1 1 120px;
@@ -350,7 +354,32 @@
 .mcr-mask-panel,.mcr-viewport { min-width:0; }
 .mcr-viewport { max-height:460px; overflow:auto; }
 .mcr-viewport canvas { display:block; max-width:none; box-sizing:border-box; }
+.mcr-dialog.mcr-subject-editor { inset:0; margin:auto; width:min(840px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; }
+.mcr-subject-editor .mcr-dialog-title { font-size:17px; margin:0 0 10px; }
+.mcr-subject-settings { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; min-width:0; margin:0 0 8px; padding:6px 9px 9px; border:1px solid var(--mcr-border,#46516a); border-radius:7px; }
+.mcr-subject-settings legend { padding:0 4px; color:var(--descrip-text,#abb7cd); }
+.mcr-subject-tools { padding:6px 0 8px; }
+.mcr-subject-editor .mcr-viewport { max-height:52dvh; background:#111723; border-radius:7px; }
+.mcr-subject-editor .mcr-progress { min-height:18px; margin-top:7px; }
+.mcr-subject-editor .mcr-subject-actions { position:sticky; bottom:0; z-index:1; flex-wrap:wrap; background:var(--mcr-bg,#202734); padding:6px; }
+.mcr-subject-actions .mcr-subject-reset { margin-inline-end:auto; }
+.mcr-subject-actions .mcr-subject-save { background:#31569a; border-color:#769df2; color:#fff; }
 .mcr-card-features .mcr-row .mcr-mini-select { width:86px; }
+.mcr-card-features .mcr-row .mcr-feature-class { width:96px; }
+.mcr-card-features .mcr-feature-row.is-custom {
+    display:grid; grid-template-columns:12px minmax(0,1fr) 62px;
+    column-gap:5px; row-gap:4px; align-items:center;
+}
+.mcr-card-features .mcr-feature-row.is-custom .mcr-feature-dot { grid-column:1; grid-row:1; }
+.mcr-card-features .mcr-feature-row.is-custom .mcr-feature-name { grid-column:2; grid-row:1; width:auto; }
+.mcr-card-features .mcr-feature-row.is-custom .mcr-weight { grid-column:3; grid-row:1; justify-self:end; }
+.mcr-card-features .mcr-feature-row.is-custom .mcr-feature-options { grid-column:2 / 4; grid-row:2; display:flex; align-items:center; gap:5px; min-width:0; }
+.mcr-card-features .mcr-feature-row.is-custom .mcr-feature-options select { flex:1 1 0; width:auto; max-width:none; min-width:0; }
+.mcr-dialog .mcr-check { flex-wrap: wrap; }
+.mcr-dialog .mcr-class-wrap { display:inline-flex; align-items:center; gap:5px; margin-left:6px; }
+.mcr-dialog .mcr-feature-class { width:112px; }
+.mcr-dialog .mcr-row .mcr-feature-class { flex: 0 1 112px; }
+.mcr-dialog .mcr-row .mcr-input { flex: 1 1 110px; }
 .mcr-cards-panel { box-sizing:border-box; }
 .mcr-cards-panel * { box-sizing:border-box; }
 .mcr-card-features .mcr-input { font-size:13px; }
@@ -367,3 +396,15 @@
 .mcr-mask-toolbar .mcr-layer-list { flex-basis:100%; }
 .mcr-mask-toolbar .mcr-subtract label { white-space:nowrap; }
 .mcr-mask-toolbar .mcr-layer.selected { outline:1px solid var(--border-color, #777); border-radius:4px; padding:2px; }
+
+/* Image grouping and group-level feature editing (2026-12-21) */
+.mcr-card-group { display:grid; gap:8px; padding:7px; border:1px solid var(--mcr-border,#46516a); border-radius:7px; background:rgba(0,0,0,.10); }
+.mcr-group-head { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.mcr-group-title { font-size:12px; color:var(--descrip-text,#b5bfce); margin-right:auto; }
+.mcr-group-pick { display:inline-flex; align-items:center; gap:4px; font-size:11px; color:var(--descrip-text,#a6adbf); }
+.mcr-group-pick select { width:104px; max-width:120px; }
+.mcr-group-rows { display:flex; flex-direction:column; gap:3px; }
+.mcr-group-feature-row { gap:6px; }
+.mcr-group-feature-name { min-width:52px; }
+.mcr-group-dialog .mcr-dialog-body { max-height:50vh; }
+.mcr-group-dialog .mcr-weight { width:64px; flex:0 0 64px; }

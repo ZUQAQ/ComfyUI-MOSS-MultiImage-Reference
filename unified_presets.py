@@ -64,7 +64,8 @@ def plan_append(previous: CharacterPreset | None, prepared: tuple[PreparedImage,
 
 
 def update_preset(path: Path, create: bool, model, vae, verified_model, sources,
-                  token_budget: int | None = None, per_image: int | None = None, *, persist: bool = True):
+                  token_budget: int | None = None, per_image: int | None = None, *, persist: bool = True,
+                  lazy_kv: bool = False):
     """Preserve old K/V and indices. Encode only newly selected source regions."""
     dm, adapter, identity = verified_model
     with _UPDATE_LOCK:
@@ -73,7 +74,7 @@ def update_preset(path: Path, create: bool, model, vae, verified_model, sources,
             raise FileNotFoundError(f"预设 {path.name} 已不存在，请刷新后重新选择。")
         if create and not sources:
             raise ValueError("新建预设至少要连接一张参考图。")
-        previous = load_preset(path) if revision is not None else None
+        previous = load_preset(path, lazy=lazy_kv) if revision is not None else None
         if previous is not None:
             check_identity(previous, identity)
         prepared = prepare_sources(sources) if any(source.weight > 0 for source in sources) else ()
@@ -84,6 +85,9 @@ def update_preset(path: Path, create: bool, model, vae, verified_model, sources,
             return previous, (path.resolve(), adapter.token, revision)
         if previous is None and not pending:
             raise ValueError("新建预设至少需要一个有效参考选区。")
+        if previous is not None and getattr(previous.kv, "is_disk_backed", False) and (
+                pending or (persist and changed)):
+            previous = load_preset(path)
 
         count = previous.kv.shape[3] if previous is not None else 0
         if pending and per_image:

@@ -145,3 +145,45 @@ def draft_latent(vae, draft, masks, width, height):
     latent["noise_mask"] = blend
     return image, blend[..., None], latent
 
+
+def apply_layer_noise(latent, masks, layer_noise, seed, width, height, protected=None):
+    """Adjust the starting latent of masked features toward pure sampler noise.
+
+    ``layer_noise`` maps a feature name to its 0..1 noise amount. 0 leaves the
+    encoded draft latent untouched, while 1 replaces the masked area's starting
+    latent signal with the exact noise tensor the sampler will seed for this
+    run, so the feature can be generated independently of the draft pixels.
+    """
+    if not layer_noise or not masks or not any(float(value or 0) > 0 for value in layer_noise.values()):
+        return latent
+    import torch
+    from comfy.sample import prepare_noise
+
+    samples = latent["samples"]
+    size = tuple(samples.shape[-2:])
+    mix = None
+    for name, mask in masks.items():
+        noise_amount = max(0.0, min(1.0, float(layer_noise.get(name, 0.0) or 0.0)))
+        if noise_amount <= 0:
+            continue
+        weight = (F.interpolate(mask[None, None].float().cpu(), size=size,
+                                mode="bilinear", align_corners=False)[0, 0]
+                  .clamp(0, 1) * noise_amount)
+        mix = weight if mix is None else torch.maximum(mix, weight)
+    if mix is None:
+        return latent
+    if protected is not None:
+        locked = protected.detach().float().cpu().clamp(0, 1)
+        if locked.ndim == 4 and locked.shape[-1] == 1:
+            locked = locked[..., 0]
+        elif locked.ndim == 4 and locked.shape[1] == 1:
+            locked = locked[:, 0]
+        if locked.ndim == 2:
+            locked = locked[None]
+        locked = (F.interpolate(locked[None], size=size, mode="nearest-exact")[0, 0] > 0.5).float()
+        mix = mix * (1.0 - locked)
+    noise = prepare_noise(samples, seed, latent.get("batch_index"))
+    noise = noise.to(device=samples.device, dtype=samples.dtype)
+    mix = mix.to(device=samples.device, dtype=samples.dtype)
+    latent["samples"] = samples * (1.0 - mix) + noise * mix
+    return latent

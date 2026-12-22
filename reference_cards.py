@@ -122,7 +122,21 @@ def _parse_feature(raw: Any, slot: int, idx: int) -> Dict[str, Any]:
     mode = _as_str(raw.get("mode", "paint"), f"{field}.mode")
     if mode not in FEATURE_MODES:
         _fail(f"{field}.mode must be one of {FEATURE_MODES}, got {mode!r}")
-    return {"name": name, "weight": weight, "color": color, "mode": mode}
+    category = _as_str(raw.get("category", ""), f"{field}.category").strip()
+    if len(category) > 32:
+        _fail(f"{field}.category must be at most 32 characters")
+    return {"name": name, "weight": weight, "color": color, "mode": mode, "category": category}
+
+
+def feature_categories(cards: Dict[int, Dict[str, Any]]) -> Dict[str, str]:
+    """Map enabled feature display names to their optional recognition class."""
+    result: Dict[str, str] = {}
+    for card in cards.values():
+        for feature in card.get("features") or ():
+            category = feature.get("category", "")
+            if category and feature.get("weight", 0) > 0:
+                result.setdefault(feature["name"], category)
+    return result
 
 
 def _paint_indices(raw: str) -> Any:
@@ -163,6 +177,9 @@ def _parse_card(raw: Any, seen_slots: set) -> Tuple[int, Dict[str, Any]]:
 
     file = _as_str(raw.get("file", ""), f"cards[{slot}].file")
     enabled = _as_bool(raw.get("enabled", True), f"cards[{slot}].enabled")
+    group = _as_str(raw.get("group", ""), f"cards[{slot}].group").strip()
+    if len(group) > 32:
+        _fail(f"参考图 {slot + 1} 的分组名称不能超过 32 个字符。")
     token_budget = raw.get("token_budget", 0)
     token_budget = int(token_budget) if isinstance(token_budget, (int, float)) and not isinstance(token_budget, bool) else 0
     selection = raw.get("subject_selection")
@@ -196,6 +213,7 @@ def _parse_card(raw: Any, seen_slots: set) -> Tuple[int, Dict[str, Any]]:
             "slot": slot,
             "file": file,
             "enabled": enabled,
+            "group": group,
             "features": features,
             "paint": paint,
             **({"layers": layers} if layers is not None else {}),
@@ -218,6 +236,7 @@ def _parse_card(raw: Any, seen_slots: set) -> Tuple[int, Dict[str, Any]]:
         "slot": slot,
         "file": file,
         "enabled": enabled,
+        "group": group,
         "features": [],
         "paint": "",
         "token_budget": token_budget,

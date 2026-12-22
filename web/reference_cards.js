@@ -7,6 +7,8 @@ import { api } from "../../scripts/api.js";
 import { hideBackingWidget } from "./preset_controls.js";
 import { openSubjectSelection } from "./subject_selection.js";
 import { openSubjectMaskEditor } from "./subject_mask_editor.js";
+import { KNOWN_FEATURES, FEATURE_CLASSES, CLASS_NONE, fillClassOptions } from "./feature_classes.js";
+import { cleanGroupName, groupCards, groupNames } from "./card_groups.js";
 
 const STYLESHEET = new URL("./reference_cards.css", import.meta.url).href;
 if (!document.querySelector(`link[data-mcr-style="${STYLESHEET}"]`)) {
@@ -19,7 +21,7 @@ if (!document.querySelector(`link[data-mcr-style="${STYLESHEET}"]`)) {
 
 const DOM_WIDGET = "moss_reference_panel";
 const CARD_WIDGET = "reference_cards";
-const FEATURES = ["角色", "脸", "头发", "服装", "帽子", "眼睛", "配饰", "场景", "画风", "区域"];
+const FEATURES = KNOWN_FEATURES;
 const PALETTE = ["#e2504f", "#3f7bd9", "#37a06b", "#d59a2a", "#8b5cf6", "#e06fa6", "#12a5b0", "#8a6d3b", "#5b6b7a"];
 const MAX_SLOTS = 12;
 const MASK_TYPES = [["paint", "绘制遮罩"], ["whole", "整图"], ["auto", "自动遮罩"]];
@@ -56,6 +58,7 @@ function parseCards(value, legacy) {
             slot,
             file: String(raw.file || ""),
             enabled: raw.enabled !== false,
+            group: cleanGroupName(raw.group),
             subject_selection: raw.subject_selection,
             subject_backend: typeof raw.subject_backend === "string" ? raw.subject_backend : "",
             subject_quality: raw.subject_quality,
@@ -83,6 +86,7 @@ function fromTraits(raw) {
             subtract: Array.isArray(feature.subtract) ? [...feature.subtract] : undefined,
             color: String(feature.color || ""),
             mode: ["paint", "whole", "auto"].includes(feature.mode) ? feature.mode : "paint",
+            category: String(feature.category || "").trim(),
         })).filter((feature) => feature.name);
     }
     const traits = Array.isArray(raw.traits) ? raw.traits : [];
@@ -99,6 +103,7 @@ function serialize(cards) {
         slot: card.slot,
         file: card.file,
         enabled: card.enabled,
+        group: cleanGroupName(card.group),
         subject_selection: card.subject_selection,
         subject_backend: card.subject_backend,
         subject_quality: card.subject_quality,
@@ -109,6 +114,7 @@ function serialize(cards) {
             subtract: Array.isArray(feature.subtract) ? [...feature.subtract] : undefined,
             color: feature.color,
             mode: feature.mode,
+            category: String(feature.category || "").trim(),
         })),
         paint: card.paint,
         layers: card.layers,
@@ -147,9 +153,22 @@ function paletteFor(index) {
     return PALETTE[index % PALETTE.length];
 }
 
+function categorySelect(feature, onChange) {
+    const select = createNode("select", "mcr-mini-select mcr-feature-class");
+    select.title = "自动识别时把该特征当作哪个类别；自定义角色名可选「角色」";
+    fillClassOptions(select, feature?.category || "");
+    select.addEventListener("change", () => {
+        if (!feature) return;
+        if (select.value) feature.category = select.value;
+        else delete feature.category;
+        onChange?.();
+    });
+    return select;
+}
+
 class MaskEditor extends LayerEditor {
-    constructor(card, canvas, toolbar, onClose) {
-        super(card, canvas, toolbar, onClose, {imageUrl, paletteFor});
+    constructor(card, canvas, toolbar, onClose, options) {
+        super(card, canvas, toolbar, onClose, {imageUrl, paletteFor, ...options});
     }
 }
 
@@ -216,7 +235,7 @@ function createCardsWidget(node, root) {
 
     function newCard(slot, file) {
         const features = ["脸", "头发", "服装"].map(name => ({ name, weight: 1, color: "", mode: "paint" }));
-        return { slot, file, enabled: true, features, paint: "", token_budget: 0, quality: "model", part_model: "" };
+        return { slot, file, enabled: true, group: "", features, paint: "", token_budget: 0, quality: "model", part_model: "" };
     }
     let busy = false;
     async function locked(task) {
@@ -248,6 +267,40 @@ function createCardsWidget(node, root) {
         sync();
     }
 
+    async function removeCardFeature(card, name) {
+        if (!card.layers && card.paint) {
+            try {
+                const index = card.features.findIndex(item => item.name === name) + 1;
+                if (index <= 0) return true;
+                const image = new Image();
+                image.src = card.paint.startsWith("data:") ? card.paint : "data:image/png;base64," + card.paint;
+                await image.decode();
+                const canvas = createNode("canvas");
+                canvas.width = image.naturalWidth;
+                canvas.height = image.naturalHeight;
+                const ctx = canvas.getContext("2d");
+                ctx.drawImage(image, 0, 0);
+                const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                const d = pixels.data;
+                for (let i = 0; i < d.length; i += 4) {
+                    const v = d[i];
+                    d[i] = d[i + 1] = d[i + 2] = v === index ? 0 : v > index ? v - 1 : v;
+                }
+                card.paint = canvas.toDataURL().split(",")[1];
+            } catch {
+                return false;
+            }
+        }
+        if (card.layers) delete card.layers[name];
+        card.features = card.features.filter((feature) => feature.name !== name);
+        for (const feature of card.features) {
+            if (feature.subtract) feature.subtract = feature.subtract.filter(item => item !== name);
+        }
+        delete card.states?.[name];
+        delete card.used?.[name];
+        return true;
+    }
+
     function featureDialog(card) {
         const dialog = createNode("dialog", "mcr-dialog");
         dialog.onkeydown = event => event.stopPropagation();
@@ -255,8 +308,20 @@ function createCardsWidget(node, root) {
         const title = createNode("div", "mcr-dialog-title", `参考图 ${card.slot + 1} 的特征`);
         dialog.appendChild(title);
         const body = createNode("div", "mcr-dialog-body");
+        const categoryDefaults = new Map(card.features
+            .filter(feature => feature.category)
+            .map(feature => [feature.name, feature.category]));
         for (const name of new Set([...FEATURES, ...card.features.map(f => f.name)])) {
-            const row = createNode("label", "mcr-check");
+            const row = createNode("div", "mcr-check");
+            function renderCategory() {
+                row.querySelector(".mcr-class-wrap")?.remove();
+                if (FEATURES.includes(name)) return;
+                const feature = card.features.find(item => item.name === name);
+                if (!feature) return;
+                const wrap = createNode("span", "mcr-class-wrap");
+                wrap.append(createNode("span", "mcr-label", "类别"), categorySelect(feature, sync));
+                row.append(wrap);
+            }
             const box = createNode("input");
             box.type = "checkbox";
             box.checked = card.features.some((feature) => feature.name === name);
@@ -268,63 +333,52 @@ function createCardsWidget(node, root) {
                 }
                 if (box.checked) {
                     if (!card.features.some((feature) => feature.name === name)) {
-                        card.features.push({ name, weight: 1, color: "", mode: "paint" });
+                        const feature = { name, weight: 1, color: "", mode: "paint" };
+                        const category = categoryDefaults.get(name);
+                        if (category) feature.category = category;
+                        card.features.push(feature);
                     }
                 } else {
-                    if (!card.layers && card.paint) {
-                        dialog.inert = true;
-                        try {
-                            const index = card.features.findIndex(f => f.name === name) + 1;
-                            const image = new Image();
-                            image.src = card.paint.startsWith("data:") ? card.paint : "data:image/png;base64," + card.paint;
-                            await image.decode();
-                            const canvas = createNode("canvas");
-                            canvas.width = image.naturalWidth;
-                            canvas.height = image.naturalHeight;
-                            const ctx = canvas.getContext("2d");
-                            ctx.drawImage(image, 0, 0);
-                            const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
-                            const d = pixels.data;
-                            for (let i = 0; i < d.length; i += 4) {
-                                const v = d[i];
-                                d[i] = d[i+1] = d[i+2] = v === index ? 0 : v > index ? v - 1 : v;
-                            }
-                            card.paint = canvas.toDataURL().split(",")[1];
-                        } catch {
-                            box.checked = true;
-                            window.alert("无法读取遮罩，已保留原特征。");
-                            return;
-                        } finally { dialog.inert = false; }
+                    dialog.inert = true;
+                    const removed = await removeCardFeature(card, name);
+                    dialog.inert = false;
+                    if (!removed) {
+                        box.checked = true;
+                        window.alert("无法读取遮罩，已保留原特征。");
+                        return;
                     }
-                    if (card.layers) delete card.layers[name];
-                    card.features = card.features.filter((feature) => feature.name !== name);
-                    for (const feature of card.features) {
-                        if (feature.subtract) feature.subtract = feature.subtract.filter(item => item !== name);
-                    }
-                    delete card.states?.[name];
-                    delete card.used?.[name];
                 }
                 sync();
                 render();
+                renderCategory();
             });
             row.append(box, createNode("span", "", name));
+            renderCategory();
             body.appendChild(row);
         }
         const custom = createNode("div", "mcr-row");
+        const customClass = createNode("select", "mcr-mini-select mcr-feature-class");
+        customClass.title = "自定义特征在自动识别时使用的类别";
+        fillClassOptions(customClass, "角色");
         const input = createNode("input", "mcr-input");
-        input.placeholder = "自定义特征";
+        input.placeholder = "自定义特征（如人名）";
         const add = createNode("button", "mcr-mini-btn", "添加");
         add.addEventListener("click", () => {
             if (card.features.length >= 8) return window.alert("每张图最多选择 8 个特征。");
             const name = input.value.trim();
             if (name && !card.features.some((feature) => feature.name === name)) {
-                card.features.push({ name, weight: 1, color: "", mode: "paint" });
+                const feature = { name, weight: 1, color: "", mode: "paint" };
+                if (customClass.value) feature.category = customClass.value;
+                card.features.push(feature);
                 sync();
                 render();
+                dialog.close();
+                featureDialog(card);
+                return;
             }
             input.value = "";
         });
-        custom.append(input, add);
+        custom.append(createNode("span", "mcr-label", "类别"), customClass, input, add);
         body.appendChild(custom);
         dialog.appendChild(body);
         const close = createNode("button", "mcr-mini-btn", "完成");
@@ -333,6 +387,216 @@ function createCardsWidget(node, root) {
         dialog.appendChild(close);
         document.body.appendChild(dialog);
         dialog.showModal();
+    }
+
+    function groupNameDialog(titleText, value, onSave) {
+        const dialog = createNode("dialog", "mcr-dialog");
+        dialog.onkeydown = event => event.stopPropagation();
+        dialog.addEventListener("click", event => event.stopPropagation());
+        dialog.appendChild(createNode("div", "mcr-dialog-title", titleText));
+        const input = createNode("input", "mcr-input");
+        input.maxLength = 32;
+        input.placeholder = "分组名称（留空=不分组）";
+        input.value = cleanGroupName(value);
+        dialog.appendChild(input);
+        const actions = createNode("div", "mcr-dialog-actions");
+        const cancel = createNode("button", "mcr-mini-btn", "取消");
+        cancel.type = "button";
+        cancel.onclick = () => dialog.close();
+        const ok = createNode("button", "mcr-mini-btn mcr-primary", "确定");
+        ok.type = "button";
+        const save = () => {
+            const name = cleanGroupName(input.value);
+            dialog.close();
+            onSave?.(name);
+        };
+        ok.onclick = save;
+        input.addEventListener("keydown", event => {
+            if (event.key === "Enter") { event.preventDefault(); save(); }
+        });
+        actions.append(cancel, ok);
+        dialog.appendChild(actions);
+        dialog.onclose = () => dialog.remove();
+        document.body.appendChild(dialog);
+        dialog.showModal();
+        input.focus();
+        input.select();
+    }
+
+    function groupFeatureDialog(group, members) {
+        const dialog = createNode("dialog", "mcr-dialog mcr-group-dialog");
+        dialog.onkeydown = event => event.stopPropagation();
+        dialog.addEventListener("click", event => event.stopPropagation());
+        dialog.appendChild(createNode("div", "mcr-dialog-title", `分组「${group}」的特征 · ${members.length} 张`));
+        const note = createNode("div", "mcr-progress", "组编辑只改特征设置；每张图的遮罩独立保留。");
+        const rows = createNode("div", "mcr-group-rows");
+        const body = createNode("div", "mcr-dialog-body");
+        body.append(note, rows);
+
+        function findFeature(card, name) {
+            return card.features.find(feature => feature.name === name);
+        }
+
+        function rebuild() {
+            rows.replaceChildren();
+            const names = [...new Set([...FEATURES, ...members.flatMap(card => card.features.map(feature => feature.name))])];
+            for (const name of names) {
+                const holders = members.filter(card => findFeature(card, name));
+                const row = createNode("div", "mcr-check mcr-group-feature-row");
+                row.dataset.feature = name;
+                const box = createNode("input");
+                box.type = "checkbox";
+                box.checked = holders.length > 0;
+                box.indeterminate = holders.length > 0 && holders.length < members.length;
+                row.append(box, createNode("span", "mcr-group-feature-name", name));
+
+                let categorySel = null;
+                const known = FEATURES.includes(name);
+                if (!known) {
+                    categorySel = createNode("select", "mcr-mini-select mcr-feature-class");
+                    categorySel.title = "统一组内已有该特征的类别；留空则新建时不指定类别";
+                    categorySel.append(new Option("类别：保持各自", "__keep__"), new Option(CLASS_NONE, ""));
+                    for (const cls of FEATURE_CLASSES) categorySel.append(new Option("类：" + cls, cls));
+                    const first = holders[0] ? findFeature(holders[0], name) : null;
+                    const same = holders.length > 0 && holders.every(card => (findFeature(card, name)?.category || "") === (first?.category || ""));
+                    categorySel.value = same ? (first?.category || "") : "__keep__";
+                    categorySel.disabled = !holders.length;
+                    categorySel.addEventListener("change", () => {
+                        if (categorySel.value === "__keep__") return;
+                        for (const card of members) {
+                            const feature = findFeature(card, name);
+                            if (!feature) continue;
+                            if (categorySel.value) feature.category = categorySel.value;
+                            else delete feature.category;
+                        }
+                        sync();
+                        render();
+                    });
+                }
+
+                const firstFeature = holders[0] ? findFeature(holders[0], name) : null;
+                const weight = createNode("input", "mcr-input mcr-weight");
+                weight.type = "number";
+                weight.min = "0";
+                weight.max = "2";
+                weight.step = "0.05";
+                weight.placeholder = "权重";
+                weight.title = "统一权重（留空=保持各自）";
+                const sameWeight = holders.length > 0 && holders.every(card => Number(findFeature(card, name)?.weight) === Number(firstFeature?.weight));
+                weight.value = sameWeight ? String(firstFeature.weight) : "";
+                weight.disabled = !holders.length;
+                weight.addEventListener("change", () => {
+                    const text = weight.value.trim();
+                    if (!text) return;
+                    const value = Math.max(0, Math.min(2, Number(text) || 0));
+                    weight.value = String(value);
+                    for (const card of holders) {
+                        const feature = findFeature(card, name);
+                        if (feature) feature.weight = value;
+                    }
+                    sync();
+                    render();
+                });
+
+                const mode = createNode("select", "mcr-mini-select");
+                mode.title = "统一遮罩模式（保持各自=不改）";
+                mode.append(new Option("模式：保持各自", ""));
+                for (const [key, text] of MASK_TYPES) mode.append(new Option(text, key));
+                const sameMode = holders.length > 0 && holders.every(card => findFeature(card, name)?.mode === firstFeature?.mode);
+                mode.value = sameMode ? (firstFeature?.mode || "") : "";
+                mode.disabled = !holders.length;
+                mode.addEventListener("change", () => {
+                    if (!mode.value) return;
+                    for (const card of holders) {
+                        const feature = findFeature(card, name);
+                        if (feature) feature.mode = mode.value;
+                    }
+                    sync();
+                    render();
+                });
+
+                if (categorySel) row.append(categorySel);
+                row.append(mode, weight);
+                box.addEventListener("change", async () => {
+                    if (box.checked) {
+                        const missing = members.filter(card => !findFeature(card, name));
+                        if (members.some(card => !findFeature(card, name) && card.features.length >= 8)) {
+                            box.checked = false;
+                            box.indeterminate = holders.length > 0 && holders.length < members.length;
+                            window.alert("每张图最多选择 8 个特征，已取消。");
+                            return;
+                        }
+                        const category = categorySel && categorySel.value !== "__keep__" ? categorySel.value : "";
+                        for (const card of missing) {
+                            const feature = { name, weight: 1, color: "", mode: "paint" };
+                            if (!known && category) feature.category = category;
+                            card.features.push(feature);
+                        }
+                    } else {
+                        dialog.inert = true;
+                        for (const card of members) {
+                            if (!findFeature(card, name)) continue;
+                            if (!(await removeCardFeature(card, name))) {
+                                dialog.inert = false;
+                                window.alert("无法读取遮罩，已保留原特征。");
+                                rebuild();
+                                return;
+                            }
+                        }
+                        dialog.inert = false;
+                    }
+                    sync();
+                    render();
+                    rebuild();
+                });
+                rows.appendChild(row);
+            }
+        }
+
+        const custom = createNode("div", "mcr-row");
+        const customClass = createNode("select", "mcr-mini-select mcr-feature-class");
+        customClass.title = "新增自定义特征在自动识别时使用的类别";
+        fillClassOptions(customClass, "角色");
+        const customInput = createNode("input", "mcr-input");
+        customInput.placeholder = "自定义特征（应用到全组）";
+        const customAdd = createNode("button", "mcr-mini-btn", "添加");
+        customAdd.type = "button";
+        customAdd.onclick = () => {
+            const name = customInput.value.trim();
+            if (!name) return;
+            const missing = members.filter(card => !findFeature(card, name));
+            if (missing.length && members.some(card => !findFeature(card, name) && card.features.length >= 8)) {
+                window.alert("每张图最多选择 8 个特征。");
+                return;
+            }
+            for (const card of missing) {
+                const feature = { name, weight: 1, color: "", mode: "paint" };
+                const category = normalizeGroupClass(customClass.value);
+                if (category) feature.category = category;
+                card.features.push(feature);
+            }
+            customInput.value = "";
+            sync();
+            render();
+            rebuild();
+        };
+        custom.append(createNode("span", "mcr-label", "类别"), customClass, customInput, customAdd);
+
+        const actions = createNode("div", "mcr-dialog-actions");
+        const close = createNode("button", "mcr-mini-btn", "完成");
+        close.type = "button";
+        close.onclick = () => dialog.close();
+        actions.appendChild(close);
+        dialog.append(body, custom, actions);
+        dialog.onclose = () => dialog.remove();
+        rebuild();
+        document.body.appendChild(dialog);
+        dialog.showModal();
+    }
+
+    function normalizeGroupClass(value) {
+        const text = String(value || "").trim();
+        return FEATURE_CLASSES.includes(text) ? text : "";
     }
 
     const notes = new Map();
@@ -398,14 +662,44 @@ function createCardsWidget(node, root) {
         batch.style.display = studio.style.display = simple ? "none" : "";
         simpleHelp.style.display = simple ? "" : "none";
         list.replaceChildren();
-        for (const card of [...cards.values()].sort((a, b) => a.slot - b.slot)) {
-            list.appendChild(renderCard(card, simple));
-        }
         if (!cards.size) {
             const empty = createNode("div", "mcr-cards-empty", "还没有参考图片");
             list.appendChild(empty);
+        } else if (simple) {
+            for (const card of [...cards.values()].sort((a, b) => a.slot - b.slot)) list.appendChild(renderCard(card, true));
+        } else {
+            const grouped = groupCards([...cards.values()]);
+            if (!grouped.groups.length) {
+                for (const card of [...cards.values()].sort((a, b) => a.slot - b.slot)) list.appendChild(renderCard(card, false));
+            } else {
+                for (const bucket of grouped.groups) list.appendChild(renderGroupSection(bucket.name, bucket.cards));
+                if (grouped.ungrouped.length) list.appendChild(renderGroupSection("", grouped.ungrouped));
+            }
         }
         hint.textContent = `${cards.size} 张`;
+    }
+
+    function renderGroupSection(group, items) {
+        const section = createNode("section", "mcr-card-group");
+        const head = createNode("div", "mcr-group-head");
+        head.append(createNode("strong", "mcr-group-title", group ? `分组：${group}` : "未分组"),
+            createNode("span", "mcr-cards-hint", `${items.length} 张`));
+        if (group) {
+            const edit = createNode("button", "mcr-mini-btn", "组编辑特征");
+            edit.type = "button";
+            edit.onclick = () => groupFeatureDialog(group, items);
+            const rename = createNode("button", "mcr-mini-btn", "重命名");
+            rename.type = "button";
+            rename.onclick = () => groupNameDialog(`重命名分组「${group}」`, group, name => {
+                for (const card of items) card.group = name;
+                sync();
+                render();
+            });
+            head.append(edit, rename);
+        }
+        section.appendChild(head);
+        for (const card of items) section.appendChild(renderCard(card, false));
+        return section;
     }
 
     function renderCard(card, simple) {
@@ -430,7 +724,34 @@ function createCardsWidget(node, root) {
             render();
             sync();
         });
-        head.append(name, enabled, remove);
+        if (!simple) {
+            const groupPick = createNode("label", "mcr-group-pick");
+            const groupSelect = createNode("select", "mcr-mini-select mcr-card-group");
+            groupSelect.title = "图片分组";
+            groupSelect.append(new Option("不分组", ""));
+            for (const group of groupNames([...cards.values()])) groupSelect.append(new Option(group, group));
+            groupSelect.append(new Option("新建分组…", "__new__"));
+            groupSelect.value = card.group || "";
+            groupSelect.addEventListener("change", () => {
+                const value = groupSelect.value;
+                if (value === "__new__") {
+                    groupSelect.value = card.group || "";
+                    groupNameDialog("新建图片分组", card.group || "", name => {
+                        card.group = name;
+                        sync();
+                        render();
+                    });
+                    return;
+                }
+                card.group = cleanGroupName(value);
+                sync();
+                render();
+            });
+            groupPick.append(createNode("span", "", "分组"), groupSelect);
+            head.append(name, groupPick, enabled, remove);
+        } else {
+            head.append(name, enabled, remove);
+        }
         box.appendChild(head);
 
         const body = createNode("div", "mcr-card-body");
@@ -515,7 +836,9 @@ function createCardsWidget(node, root) {
         featureHead.append(createNode("span", "mcr-label", "保存的特征"), createNode("span", "mcr-label mcr-weight-label", "权重"));
         features.appendChild(featureHead);
         for (const feature of card.features) {
-            const row = createNode("div", "mcr-row");
+            const row = createNode("div", "mcr-row mcr-feature-row");
+            const customFeature = !FEATURES.includes(feature.name);
+            if (customFeature) row.classList.add("is-custom");
             const color = createNode("span", "mcr-feature-dot");
             color.style.background = paletteFor(card.features.indexOf(feature));
             const input = createNode("input", "mcr-input mcr-feature-name");
@@ -555,11 +878,18 @@ function createCardsWidget(node, root) {
             for (const [key, text] of MASK_TYPES) mode.add(new Option(text, key));
             mode.value = feature.mode;
             mode.onchange = () => { feature.mode = mode.value; sync(); };
-            row.append(color, input, mode, weight);
+            if (customFeature) {
+                const options = createNode("div", "mcr-feature-options");
+                options.append(categorySelect(feature, sync), mode);
+                row.append(color, input, weight, options);
+            } else {
+                row.append(color, input, mode, weight);
+            }
             features.appendChild(row);
         }
         const actions = createNode("div", "mcr-row");
-        const addFeature = createNode("button", "mcr-mini-btn", "选择特征");
+        const addFeature = createNode("button", "mcr-mini-btn", "单独编辑特征");
+        addFeature.title = "选择特征";
         addFeature.addEventListener("click", () => featureDialog(card));
         actions.appendChild(addFeature);
         features.appendChild(actions);

@@ -1,0 +1,38 @@
+.mcr-region-fixed {
+  position: fixed;
+  z-index: 1200;
+  top: 64px;
+  left: 88px;
+  max-width: calc(100vw - 104px);
+  padding: 7px;
+  color: #e6ecf5;
+  border: 1px solid #3c4b61;
+  border-radius: 10px;
+  background: #171d27;
+  box-shadow: 0 7px 20px #0006;
+  font: 13px/1.4 system-ui, sans-serif;
+}
+.mcr-region-switch, .mcr-region-buttons { display: flex; align-items: center; gap: 4px; }
+.mcr-region-switch { flex-wrap: wrap; gap: 8px; }
+.mcr-region-title { padding: 0 5px; white-space: nowrap; }
+.mcr-region-buttons { padding: 2px; border-radius: 7px; background: #12161d; }
+.mcr-region-btn, .mcr-region-transfer {
+  color: inherit;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  padding: 5px 11px;
+  white-space: nowrap;
+}
+.mcr-region-btn:hover, .mcr-region-transfer:hover:not(:disabled) { background: #2d405a; }
+.mcr-region-btn.is-active { color: #fff; border-color: #679aff; background: #294578; }
+.mcr-region-transfer { border-color: #4b6285; background: #26354b; }
+.mcr-region-transfer:disabled { opacity: .46; cursor: default; }
+.mcr-region-status { color: #bfcadd; font-size: 11px; max-width: 250px; }
+.mcr-region-status:empty { display: none; }
+.mcr-region-fixed :focus-visible { outline: 2px solid #80adff; outline-offset: 2px; }
+@media (max-width: 720px) {
+  .mcr-region-fixed { left: 60px; max-width: calc(100vw - 68px); }
+  .mcr-region-title { display: none; }
+}

@@ -15,6 +15,10 @@ export function studioLayout() {
     <div class="mws-grid">
       <section class="mws-library">
         <div class="mws-row">
+          <select class="mws-select" data-id="group" aria-label="图片分组"></select>
+          <button type="button" class="mws-btn" data-id="selectGroup">全选本组</button>
+        </div>
+        <div class="mws-row">
           <select class="mws-select" data-id="filter" aria-label="筛选">
             <option value="all">全部</option>
             <option value="done">已完成</option>
@@ -38,12 +42,13 @@ export function studioLayout() {
           </select>
           <button type="button" class="mws-btn" data-id="edit">编辑遮罩</button>
         </div>
+        <div class="mcr-mask-toolbar mws-drawing-tools" data-id="drawingTools" aria-label="绘制工具" hidden></div>
         <div class="mws-stage" data-id="stage"></div>
         <div class="mws-results" data-id="results"></div>
       </section>
 
       <aside class="mws-settings">
-        <h2 class="mws-subtitle">批量预处理</h2>
+        <h2 class="mws-subtitle">按组处理 / 识别设置</h2>
         <label class="mws-field">
           <span>模型</span>
           <select class="mws-select" data-id="model" aria-label="模型"></select>
@@ -67,6 +72,11 @@ export function studioLayout() {
           </select>
         </label>
 
+        <label class="mws-check">
+          <input type="checkbox" data-id="byGroup" checked />
+          <span>按组处理（每张图使用各自已设置的特征）</span>
+        </label>
+
         <div class="mws-features" data-id="features"></div>
 
         <label class="mws-check">
@@ -85,7 +95,12 @@ export function studioLayout() {
           <input type="checkbox" data-id="fallback" checked />
           <span>补识别时可换模型</span>
         </label>
-        <p class="mws-hint">只填空白，保留已有遮罩。每张最多 8 项。</p>
+        <p class="mws-hint" data-id="hint"></p>
+      </aside>
+      <aside class="mws-layer-panel" data-id="drawingPanel" aria-label="特征图层" hidden>
+        <h2 class="mws-subtitle">特征图层</h2>
+        <div class="mws-layer-content" data-id="drawingLayers"></div>
+        <div class="mws-layer-status" data-id="drawingStatus"></div>
       </aside>
     </div>
 
@@ -103,4 +118,3 @@ export function studioLayout() {
   `;
   return dialog;
 }
-

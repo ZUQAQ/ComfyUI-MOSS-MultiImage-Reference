@@ -184,3 +184,61 @@ class UnifiedPresetTests(unittest.TestCase):
             name = presets.rename_preset(path.parent, path.name, "小雨")
             self.assertFalse(path.exists())
             self.assertEqual(path.with_name(name).read_bytes(), before)
+
+    def test_identity_mismatch_hints_and_metadata_ignored_on_match(self):
+        bridge = _import("model_bridge")
+        kv = torch.zeros((1, 42, 2, 1, 3072), dtype=torch.bfloat16)
+        src = (pio.FeatureSource("角色", torch.tensor([0]), 1.0),)
+
+        # Old preset without checkpoint_name still passes when hash matches
+        old_preset = pio.CharacterPreset(kv, src, {
+            "checkpoint_sha256": "aaa",
+            "adapter_sha256": "bbb",
+            "inference_dtype": "torch.bfloat16",
+        })
+        bridge.check_identity(old_preset, {
+            "checkpoint_sha256": "aaa",
+            "adapter_sha256": "bbb",
+            "inference_dtype": "torch.bfloat16",
+            "checkpoint_name": "new_model.safetensors",
+            "adapter_name": "snapref.safetensors",
+        })
+
+        # Old preset with mismatched checkpoint mentions current model & missing original name
+        with self.assertRaises(ValueError) as ctx:
+            bridge.check_identity(old_preset, {
+                "checkpoint_sha256": "zzz",
+                "adapter_sha256": "bbb",
+                "inference_dtype": "torch.bfloat16",
+                "checkpoint_name": "MiaoMiao.safetensors",
+            })
+        self.assertIn("当前底模与角色预设不匹配", str(ctx.exception))
+        self.assertIn("MiaoMiao.safetensors", str(ctx.exception))
+        self.assertIn("创建角色", str(ctx.exception))
+
+        # New preset with checkpoint_name shows both old and current model names
+        new_preset = pio.CharacterPreset(kv, src, {
+            "checkpoint_sha256": "aaa",
+            "adapter_sha256": "bbb",
+            "inference_dtype": "torch.bfloat16",
+            "checkpoint_name": "MOSS_base.safetensors",
+            "adapter_name": "snapref.safetensors",
+        })
+        with self.assertRaises(ValueError) as ctx2:
+            bridge.check_identity(new_preset, {
+                "checkpoint_sha256": "zzz",
+                "adapter_sha256": "bbb",
+                "inference_dtype": "torch.bfloat16",
+                "checkpoint_name": "MiaoMiao.safetensors",
+                "adapter_name": "snapref.safetensors",
+            })
+        self.assertIn("MOSS_base.safetensors", str(ctx2.exception))
+        self.assertIn("MiaoMiao.safetensors", str(ctx2.exception))
+
+        # summarize_preset exposes checkpoint_name / adapter_name
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "NewRole.safetensors"
+            pio.save_preset(path, new_preset)
+            info = summary.summarize_preset(path)
+            self.assertEqual(info["checkpoint_name"], "MOSS_base.safetensors")
+            self.assertEqual(info["adapter_name"], "snapref.safetensors")

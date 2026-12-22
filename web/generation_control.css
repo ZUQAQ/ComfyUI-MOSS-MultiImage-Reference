@@ -1,0 +1,56 @@
+.moss-generation-control {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  box-sizing: border-box;
+  width: min(880px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  color: #e9eef8;
+  font: 14px/1.4 system-ui, sans-serif;
+  background: #181e28;
+  border: 1px solid #414d63;
+  border-radius: 12px;
+  overflow: auto;
+}
+.moss-generation-control::backdrop { background: #080b13bf; }
+.moss-generation-control .gc-header, .moss-generation-control .gc-bar,
+.moss-generation-control .gc-footer, .moss-generation-control .gc-nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.moss-generation-control .gc-header, .moss-generation-control .gc-bar,
+.moss-generation-control .gc-footer { padding: 10px 14px; }
+.moss-generation-control .gc-header { border-bottom: 1px solid #333f54; }
+.moss-generation-control .gc-header h2 { margin: 0; font-size: 17px; }
+.moss-generation-control .gc-header span { color: #a6b3ca; font-variant-numeric: tabular-nums; }
+.moss-generation-control .gc-nav { margin-inline-start: auto; }
+.moss-generation-control .gc-bar[hidden] { display: none; }
+.moss-generation-control .gc-bar label { display: flex; align-items: center; gap: 5px; }
+.moss-generation-control .gc-bar select { max-width: 178px; }
+.moss-generation-control .gc-range { width: 105px; }
+.moss-generation-control button, .moss-generation-control select {
+  font: inherit; color: inherit; padding: 5px 9px;
+  background: #283348; border: 1px solid #465772; border-radius: 6px;
+}
+.moss-generation-control button { cursor: pointer; }
+.moss-generation-control button:disabled { cursor: default; opacity: .5; }
+.moss-generation-control button[aria-pressed="true"], .moss-generation-control .gc-save {
+  background: #31569a; border-color: #729df3;
+}
+.moss-generation-control :focus-visible { outline: 2px solid #84aeff; outline-offset: 2px; }
+.moss-generation-control .gc-panel { padding: 8px; min-height: 90px; background: #111720; }
+.moss-generation-control .gc-canvas {
+  display: block; max-width: 100%; height: auto; margin: auto;
+  background: #0d1118; border: 1px solid #465772; touch-action: none; cursor: crosshair;
+}
+.moss-generation-control .gc-panel .pb-wrap { background: none; padding: 2px 4px; }
+.moss-generation-control .gc-panel .pb-stage { display: block; margin: 0 auto; }
+.moss-generation-control .gc-footer { position: sticky; bottom: 0; background: #181e28; border-top: 1px solid #333f54; }
+.moss-generation-control .gc-status { flex: 1 1 230px; margin: 0; color: #b3bfd6; font-size: 12px; }
+@media (max-width: 560px) {
+  .moss-generation-control .gc-footer { justify-content: flex-end; }
+  .moss-generation-control .gc-status { flex-basis: 100%; }
+}

@@ -49,22 +49,63 @@ def model_identity(model, adapter_path: Path):
     compat.check_model(dm, RT.model_token(dm))
     adapter = AD.load(str(adapter_path))
     compat.check_adapter_fits(adapter, dm)
+    checkpoint_path = Path(init[1][0])
     identity = {
-        "checkpoint_sha256": _fingerprint(Path(init[1][0])),
+        "checkpoint_sha256": _fingerprint(checkpoint_path),
         "adapter_sha256": _fingerprint(adapter_path),
         "inference_dtype": str(base.get_dtype_inference()),
+        "checkpoint_name": checkpoint_path.name,
+        "adapter_name": adapter_path.name,
     }
     return dm, adapter, identity
 
 
 _LEGACY_LORA_WARNED: set[str] = set()
+_IDENTITY_METADATA_KEYS = frozenset({"checkpoint_name", "adapter_name", "model_lora"})
+
+
+def _identity_mismatch_message(field: str, preset_compat: dict[str, str], identity: dict[str, str]) -> str:
+    if field == "checkpoint_sha256":
+        old_name = preset_compat.get("checkpoint_name", "")
+        cur_name = identity.get("checkpoint_name", "")
+        if old_name and cur_name:
+            detail = f"（预设原底模：{old_name}，当前底模：{cur_name}）"
+        elif old_name:
+            detail = f"（预设原底模：{old_name}）"
+        elif cur_name:
+            detail = f"（当前底模：{cur_name}，该预设未记录原底模名）"
+        else:
+            detail = ""
+        return (
+            f"当前底模与角色预设不匹配{detail}。"
+            "角色预设保存的是原底模的注意力 K/V 缓存，更换底模后无法直接复用；"
+            "请切回原底模，或在当前底模下点击「创建角色」重新生成预设。"
+        )
+    if field == "adapter_sha256":
+        old_name = preset_compat.get("adapter_name", "")
+        cur_name = identity.get("adapter_name", "")
+        if old_name and cur_name:
+            detail = f"（预设原适配器：{old_name}，当前适配器：{cur_name}）"
+        elif old_name:
+            detail = f"（预设原适配器：{old_name}）"
+        elif cur_name:
+            detail = f"（当前适配器：{cur_name}）"
+        else:
+            detail = ""
+        return f"当前 SnapRef 适配器与角色预设不匹配{detail}。请切回原适配器，或重新创建预设。"
+    if field == "inference_dtype":
+        old_val = preset_compat.get("inference_dtype", "未知")
+        cur_val = identity.get("inference_dtype", "未知")
+        return f"当前推理精度与角色预设不匹配（预设：{old_val}，当前：{cur_val}）。请切回原推理精度，或重新创建预设。"
+    return f"角色预设与当前模型配置不匹配（{field}）。请切回原底模、适配器与推理精度，或重新创建预设。"
 
 
 def check_identity(preset: CharacterPreset, identity: dict[str, str]):
     for field in sorted(identity):
+        if field in _IDENTITY_METADATA_KEYS:
+            continue
         if preset.compatibility.get(field) != identity.get(field):
-            raise ValueError(f"Preset does not match {field}. Select the original model, adapter and precision, "
-                             "or create a separate preset.")
+            raise ValueError(_identity_mismatch_message(field, preset.compatibility, identity))
     legacy = preset.compatibility.get("model_lora")
     if legacy and legacy not in _LEGACY_LORA_WARNED:
         _LEGACY_LORA_WARNED.add(legacy)
@@ -168,6 +209,11 @@ KV_STREAM = "逐层加载（低显存）"
 KV_RESIDENT = "显存常驻（较快）"
 KV_MODES = [KV_AUTO, KV_STREAM, KV_RESIDENT]
 KV_STREAM_THRESHOLD = 1024 ** 3
+MEMORY_AUTO = "自动"
+MEMORY_LOW_VRAM = "低显存"
+MEMORY_LOW_RAM = "低内存"
+MEMORY_BOTH = "低显存+低内存"
+MEMORY_MODES = [MEMORY_AUTO, MEMORY_LOW_VRAM, MEMORY_LOW_RAM, MEMORY_BOTH]
 
 
 class PresetReader(RT.Reader):

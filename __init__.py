@@ -2,6 +2,8 @@ from importlib.util import find_spec
 
 from .feature_annotations import MossCharacterControl, MossCharacterSource
 from .hint_node import MossPartsHint
+from .module_control import MossModuleControl
+from .workflow_switch import MossWorkflowSwitch
 from .nodes import BakeCharacterPreset, LoadCharacterPreset, PreviewFeatureTokens
 
 WEB_DIRECTORY = "./web"
@@ -13,6 +15,8 @@ NODE_CLASS_MAPPINGS = {
     "MossCharacterLoad": LoadCharacterPreset,
     "MossCharacterPreview": PreviewFeatureTokens,
     "MossPartsHint": MossPartsHint,
+    "MossWorkflowSwitch": MossWorkflowSwitch,
+    "MossModuleControl": MossModuleControl,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
     "MossCharacterSource": "Add MOSS Character Feature",
@@ -21,20 +25,26 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MossCharacterLoad": "Load MOSS Character Preset",
     "MossCharacterPreview": "Preview MOSS Feature Tokens",
     "MossPartsHint": "MOSS 提示",
+    "MossWorkflowSwitch": "MOSS 工作区开关（生图 / 重绘）",
+    "MossModuleControl": "MOSS 模块中控",
     "MossReferenceCards": "MOSS 参考图",
     "MossCharacterPresetImage": "MOSS 角色预设生图",
 }
 if find_spec("comfy_api") is not None:
     from .feature_scope import MossFeatureScope
+    from .generation_control import MossGenerationControl
     from .scope_draft import MossAutoFeatureScope
     from .pose_sketch_node import MossPoseSketch
     from .preset_routes import register_preset_routes
     from .reference_node import MossReferenceCards
+    from .repaint_studio import MossRepaintStudio
     from .unified_node import MossCharacterPresetImage
 
     NODE_CLASS_MAPPINGS["MossReferenceCards"] = MossReferenceCards
     NODE_CLASS_MAPPINGS["MossCharacterPresetImage"] = MossCharacterPresetImage
     NODE_CLASS_MAPPINGS["MossFeatureScope"] = MossFeatureScope
+    NODE_CLASS_MAPPINGS["MossRepaintStudio"] = MossRepaintStudio
+    NODE_CLASS_MAPPINGS["MossGenerationControl"] = MossGenerationControl
     NODE_CLASS_MAPPINGS["MossAutoFeatureScope"] = MossAutoFeatureScope
     NODE_CLASS_MAPPINGS["MossPoseSketch"] = MossPoseSketch
     register_preset_routes()

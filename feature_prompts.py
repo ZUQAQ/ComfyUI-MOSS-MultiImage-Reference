@@ -11,6 +11,8 @@ from .unified_presets import NEW_PRESET
 FEATURE_PROMPTS_FILE = "feature_prompts.json"
 MAX_PROMPT_CHARS = 2000
 _PROMPTS_LOCK = RLock()
+POSE_GUIDANCE = "Follow the pose and joint positions shown in the skeleton."
+POSE_NEGATIVE_TERMS = ("extra people", "extra limbs", "cropped figure")
 
 
 def _prompts_path(directory: Path) -> Path:
@@ -171,3 +173,35 @@ def merge_positive_prompt(base: str, prompts: dict[str, str], sources, controls)
         if isinstance(extra, str) and extra.strip():
             parts.append(extra.strip())
     return ", ".join(parts)
+
+
+def apply_pose_guidance(positive: str, negative: str) -> tuple[str, str]:
+    """Keep skeleton-following guidance on both prompts without dropping user text."""
+    parts: list[str] = []
+    text = positive.strip() if isinstance(positive, str) else ""
+    negative_text = negative.strip() if isinstance(negative, str) else ""
+    if text:
+        parts.append(text)
+    lowered = text.lower()
+    if "follow the pose" not in lowered and "skeleton" not in lowered:
+        parts.append(POSE_GUIDANCE)
+    combined = ", ".join(parts) if parts else POSE_GUIDANCE
+
+    existing = negative_text.lower()
+    additions = [
+        term
+        for term in POSE_NEGATIVE_TERMS
+        if term not in existing
+        and not (
+            term == "extra people" and ("多余的人" in existing or "多余人物" in existing)
+        )
+        and not (
+            term == "extra limbs" and ("多余肢体" in existing or "多余的手脚" in existing)
+        )
+        and not (
+            term == "cropped figure" and ("裁切" in existing or "画面被裁" in existing)
+        )
+    ]
+    if additions:
+        negative_text = ", ".join(part for part in (negative_text, *additions) if part)
+    return combined, negative_text

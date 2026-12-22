@@ -1,3 +1,4 @@
+import json
 import sys
 import unittest
 from unittest.mock import patch
@@ -8,6 +9,7 @@ from PIL import Image
 from test_features import _import
 
 studio = _import("preprocess")
+cards = _import("reference_cards")
 
 
 class MaskTests(unittest.TestCase):
@@ -66,3 +68,50 @@ class MaskTests(unittest.TestCase):
         parts = {"脸": (y > 48) & (x > 20) & (x < 70), "头发": x == y}
         with patch.object(studio, "segment_parts", return_value=parts):
             self.assertEqual(studio.predict(self.image, list(parts), "rules", "standard"), {})
+
+    def test_custom_feature_uses_class_for_recognition_and_full_frame(self):
+        full = np.ones_like(self.paint, dtype=bool)
+        with patch.object(studio, "_input_path", return_value="input"), patch.object(
+            studio.Image, "open", return_value=self.image
+        ), patch.object(studio, "predict", return_value={"角色": full}) as predict:
+            result = studio.recognize(dict(
+                file="image.png", order=["诺姆"], features=["诺姆"],
+                backend="rules", classes={"诺姆": "角色"},
+            ))
+        self.assertEqual(predict.call_args.args[1], ["角色"])
+        self.assertEqual(result["valid"], ["诺姆"])
+        self.assertEqual(result["errors"], {})
+
+    def test_classes_are_validated_and_used_as_keys(self):
+        with patch.object(studio, "_input_path", return_value="input"), patch.object(
+            studio.Image, "open", return_value=self.image
+        ), patch.object(studio, "predict", return_value={"服装": np.indices(self.paint.shape)[0] > 40}) as predict:
+            result = studio.recognize(dict(
+                file="image.png", order=["诺姆"], features=["诺姆"],
+                backend="rules", classes={"诺姆": "服装"},
+            ))
+        self.assertEqual(predict.call_args.args[1], ["服装"])
+        self.assertEqual(result["valid"], ["诺姆"])
+        with self.assertRaises(ValueError):
+            studio.recognize(dict(file="x", order=["脸"], features=["脸"], classes={"脸": "未知"}))
+
+    def test_card_category_round_trip(self):
+        parsed = cards.parse_cards(json.dumps([{
+            "slot": 0, "file": "a.png",
+            "features": [{"name": "诺姆", "weight": 1, "category": "角色"}],
+        }]))
+        self.assertEqual(parsed[0]["features"][0]["category"], "角色")
+        self.assertEqual(cards.feature_categories(parsed), {"诺姆": "角色"})
+
+    def test_card_group_round_trip(self):
+        parsed = cards.parse_cards(json.dumps([
+            {"slot": 0, "file": "a.png", "group": "  主角组  ", "features": [{"name": "脸", "weight": 1}]},
+            {"slot": 1, "file": "b.png", "features": [{"name": "脸", "weight": 1}]},
+        ]))
+        self.assertEqual(parsed[0]["group"], "主角组")
+        self.assertEqual(parsed[1]["group"], "")
+        with self.assertRaises(ValueError):
+            cards.parse_cards(json.dumps([{
+                "slot": 0, "file": "a.png", "group": "x" * 33,
+                "features": [{"name": "脸", "weight": 1}],
+            }]))

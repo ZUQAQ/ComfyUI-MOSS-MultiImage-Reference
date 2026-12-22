@@ -6,6 +6,30 @@ const PALETTE = ['#f3a544', '#71a5ff', '#67d9a2', '#e879f9', '#f87171', '#facc15
 const STYLE_ID = 'scope-layers-style';
 
 export function pruneUnavailableScope(target, names) {
+  const controlSlot = target.inputs?.findIndex(input => input.name === "generation_control") ?? -1;
+  const control = controlSlot >= 0 ? target.getInputNode(controlSlot) : null;
+  if (control?.comfyClass === "MossGenerationControl") {
+    if ((control.getOutputNodes(0) || []).some(node => node !== target)) return [];
+    const widget = control.widgets?.find(item => item.name === "boxes_json");
+    if (!widget) return [];
+    let boxes;
+    try { boxes = JSON.parse(widget.value || "{}"); } catch { return []; }
+    if (!boxes || typeof boxes !== "object" || Array.isArray(boxes)) return [];
+    const available = new Set(names);
+    if (available.has("主体") || available.has("角色")) {
+      available.add("主体");
+      available.add("角色");
+    }
+    const removed = Object.keys(boxes).filter(name => !available.has(name));
+    if (removed.length) {
+      for (const name of removed) delete boxes[name];
+      widget.value = JSON.stringify(boxes);
+      widget.callback?.(widget.value);
+      target.graph.change?.();
+      target.graph.setDirtyCanvas?.(true, true);
+    }
+    return removed;
+  }
   const slot = target.inputs?.findIndex(input => input.name === "feature_scope") ?? -1;
   if (!target.graph || slot < 0) return [];
   const scope = target.getInputNode(slot);

@@ -20,6 +20,11 @@ _APPEARANCE = re.compile(
     r"|shorts|belt|garter_straps|thighhighs|gloves|armor|headgear|collar|cape|corset|breastplate)$"
 )
 _HEAD_TAGS = re.compile(r"(?:helmet|hat|headgear|headwear)$")
+_COLORS = r"(?:black|white|gray|grey|silver|blonde|brown|red|orange|yellow|gold|green|blue|purple|pink|aqua|multicolored)"
+_COLORED_TAG = re.compile(
+    rf"^{_COLORS}_(hair|eyes|coat|jacket|shirt|shorts|skirt|gloves|stockings|thighhighs|helmet|hat|boots|headwear)$"
+)
+_GENERIC_TAGS = {"thighhighs", "gloves", "bangs", "coat", "jacket", "headwear", "shirt", "shorts", "skirt", "helmet", "hat", "boots", "stockings"}
 
 
 def _assets(models_root, shared_models):
@@ -79,8 +84,68 @@ def select_tags(names, scores, threshold=0.35):
     return dict(sorted(selected, key=lambda item: item[1], reverse=True)[:18])
 
 
-def describe_sources(sources, models_root, shared_models):
+def _tag_group(tag):
+    """Return a semantic group so near-duplicate tags collapse to one phrase."""
+    colored = _COLORED_TAG.match(tag)
+    if colored:
+        return "color:" + colored.group(1)
+    if tag in ("long_hair", "very_long_hair"):
+        return "hair_length"
+    if tag in ("braid", "braided_hair"):
+        return "braid"
+    if tag in ("bangs", "blunt_bangs"):
+        return "bangs"
+    if tag in ("helmet", "hat", "headgear", "headwear"):
+        return "headwear"
+    return tag
+
+
+def dedupe_tags(frames):
+    """Merge per-image appearance tags, preferring tags repeated across images."""
+    frames = [frame for frame in frames if frame]
+    if not frames:
+        return []
+    tag_sum = defaultdict(float)
+    tag_count = defaultdict(int)
+    group_sum = defaultdict(float)
+    group_count = defaultdict(int)
+    group_tags = defaultdict(set)
+    for frame in frames:
+        frame_groups = {}
+        for tag, score in frame.items():
+            tag_sum[tag] += score
+            tag_count[tag] += 1
+            group = _tag_group(tag)
+            group_tags[group].add(tag)
+            frame_groups[group] = max(frame_groups.get(group, 0.0), score)
+        for group, score in frame_groups.items():
+            group_sum[group] += score
+            group_count[group] += 1
+    chosen = {}
+    covered = set()
+    for group, tags in group_tags.items():
+        representative = max(
+            tags,
+            key=lambda tag: (tag_count[tag], tag_sum[tag], len(tag), tag),
+        )
+        chosen[group] = representative
+        colored = _COLORED_TAG.match(representative)
+        if colored:
+            covered.add(colored.group(1))
+        if representative == "long_coat":
+            covered.add("coat")
+    representatives = []
+    for group, tag in chosen.items():
+        if tag in _GENERIC_TAGS and tag in covered:
+            continue
+        representatives.append((group, tag))
+    representatives.sort(key=lambda item: (-group_sum[item[0]], -group_count[item[0]], item[1]))
+    return [tag for group, tag in representatives]
+
+
+def describe_sources(sources, models_root, shared_models, categories=None):
     session, names = _load(*_assets(models_root, shared_models))
+    categories = categories or {}
     inp, = session.get_inputs()
     if len(inp.shape) != 4 or inp.shape[-1] != 3 or not isinstance(inp.shape[1], int):
         raise RuntimeError("WD14 模型图像格式不受支持。")
@@ -93,7 +158,8 @@ def describe_sources(sources, models_root, shared_models):
             continue
         scores = session.run(None, {inp.name: pixels})[0][0]
         tags = select_tags(names, scores)
-        if source.name in {"主体", "角色"}:
+        category = categories.get(source.name) or source.name
+        if category in {"主体", "角色"}:
             head = _pixels(source, inp.shape[1], head_detail=True)
             head_scores = session.run(None, {inp.name: head})[0][0]
             head_tags = select_tags(names, head_scores, threshold=0.45)
@@ -103,12 +169,7 @@ def describe_sources(sources, models_root, shared_models):
         evidence[source.name].append(tags)
     descriptions = {}
     for name, frames in evidence.items():
-        all_tags = {tag for frame in frames for tag in frame}
-        generic = {tag.split("_")[-1] for tag in all_tags if "_" in tag}
-        if "long_hair" in all_tags:
-            all_tags.discard("very_long_hair")
-        all_tags.difference_update(generic & {"thighhighs", "gloves", "bangs", "coat", "jacket", "headwear"})
-        ranked = sorted(all_tags, key=lambda tag: (-sum(frame.get(tag, 0) for frame in frames), tag))
+        ranked = dedupe_tags(frames)
         if ranked:
             descriptions[name] = ", ".join(tag.replace("_", " ") for tag in ranked[:12])
     return descriptions

@@ -1,0 +1,1167 @@
+{
+  "id": "68f55ac2-b25c-4672-a7fb-4818ff6a77f3",
+  "revision": 3,
+  "last_node_id": 10,
+  "last_link_id": 12,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "UNETLoader",
+      "pos": [
+        32,
+        92
+      ],
+      "size": [
+        320,
+        113
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "UNETLoader"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            1,
+            10
+          ]
+        }
+      ],
+      "title": "MOSS 图像模型",
+      "widgets_values": [
+        "moss_image_sft_int8_convrot.safetensors",
+        "default"
+      ],
+      "widgets_values_named": {
+        "unet_name": "moss_image_sft_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      }
+    },
+    {
+      "id": 2,
+      "type": "CLIPLoader",
+      "pos": [
+        32,
+        259
+      ],
+      "size": [
+        320,
+        143
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "CLIPLoader"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            2,
+            11
+          ]
+        }
+      ],
+      "title": "MOSS 文本编码器",
+      "widgets_values": [
+        "qwen3.5_9b_w4a8_gptq.safetensors",
+        "moss_image",
+        "default"
+      ],
+      "widgets_values_named": {
+        "clip_name": "qwen3.5_9b_w4a8_gptq.safetensors",
+        "type": "moss_image",
+        "device": "default"
+      }
+    },
+    {
+      "id": 3,
+      "type": "VAELoader",
+      "pos": [
+        32,
+        456
+      ],
+      "size": [
+        320,
+        96
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            3,
+            12
+          ]
+        }
+      ],
+      "title": "FLUX.2 VAE",
+      "widgets_values": [
+        "flux2-vae_small.safetensors"
+      ],
+      "widgets_values_named": {
+        "vae_name": "flux2-vae_small.safetensors"
+      }
+    },
+    {
+      "id": 4,
+      "type": "MossModuleControl",
+      "pos": [
+        32,
+        625
+      ],
+      "size": [
+        320,
+        146
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "MOSS 模块中控",
+      "properties": {
+        "Node name for S&R": "MossModuleControl"
+      },
+      "widgets_values": [
+        "{\"generate\":true,\"repaint\":false}"
+      ],
+      "widgets_values_named": {
+        "module_states": "{\"generate\":true,\"repaint\":false}"
+      }
+    },
+    {
+      "id": 5,
+      "type": "MossReferenceCards",
+      "pos": [
+        410,
+        92
+      ],
+      "size": [
+        520,
+        980
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MossReferenceCards",
+        "moss_region": "generate",
+        "moss_module": "generate",
+        "moss_module_label": "生图"
+      },
+      "inputs": [
+        {
+          "name": "images",
+          "type": "COMFY_AUTOGROW_V3",
+          "link": null
+        },
+        {
+          "name": "images.image_0",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "source_masks",
+          "type": "COMFY_AUTOGROW_V3",
+          "link": null
+        },
+        {
+          "name": "source_masks.mask_0",
+          "shape": 7,
+          "type": "MASK",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "参考图数据",
+          "type": "MOSS_REFS",
+          "links": [
+            7
+          ]
+        },
+        {
+          "name": "预览",
+          "type": "IMAGE",
+          "links": []
+        }
+      ],
+      "title": "参考图 · 角色与多特征",
+      "widgets_values": [
+        "[]",
+        ""
+      ],
+      "widgets_values_named": {
+        "reference_cards": "[]",
+        "moss_reference_panel": ""
+      }
+    },
+    {
+      "id": 6,
+      "type": "MossCharacterPresetImage",
+      "pos": [
+        988,
+        92
+      ],
+      "size": [
+        570,
+        1160
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MossCharacterPresetImage",
+        "moss_region": "generate",
+        "moss_module": "generate",
+        "moss_module_label": "生图"
+      },
+      "inputs": [
+        {
+          "localized_name": "MOSS-Image 模型",
+          "name": "model",
+          "type": "MODEL",
+          "link": 1
+        },
+        {
+          "localized_name": "MOSS 文本编码器",
+          "name": "clip",
+          "type": "CLIP",
+          "link": 2
+        },
+        {
+          "localized_name": "FLUX.2 VAE",
+          "name": "vae",
+          "type": "VAE",
+          "link": 3
+        },
+        {
+          "localized_name": "角色预设",
+          "name": "preset",
+          "type": "COMBO",
+          "widget": {
+            "name": "preset"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "新建名称",
+          "name": "new_name",
+          "type": "STRING",
+          "widget": {
+            "name": "new_name"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "SnapRef 适配器",
+          "name": "adapter",
+          "type": "COMBO",
+          "widget": {
+            "name": "adapter"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "提示词",
+          "name": "prompt",
+          "type": "STRING",
+          "widget": {
+            "name": "prompt"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "负面提示词",
+          "name": "negative_prompt",
+          "type": "STRING",
+          "widget": {
+            "name": "negative_prompt"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "宽度",
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "高度",
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "种子",
+          "name": "seed",
+          "type": "INT",
+          "widget": {
+            "name": "seed"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "采样步数",
+          "name": "steps",
+          "type": "INT",
+          "widget": {
+            "name": "steps"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "CFG",
+          "name": "cfg",
+          "type": "FLOAT",
+          "widget": {
+            "name": "cfg"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "采样器",
+          "name": "sampler",
+          "type": "COMBO",
+          "widget": {
+            "name": "sampler"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "调度器",
+          "name": "scheduler",
+          "type": "COMBO",
+          "widget": {
+            "name": "scheduler"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "跳层引导",
+          "name": "skip_layer",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "skip_layer"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "参考强度",
+          "name": "strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "参考保真",
+          "name": "fidelity",
+          "type": "FLOAT",
+          "widget": {
+            "name": "fidelity"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Token/张",
+          "name": "token_per_image",
+          "type": "INT",
+          "widget": {
+            "name": "token_per_image"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "LoRA",
+          "name": "lora",
+          "shape": 7,
+          "type": "MODEL",
+          "link": null
+        },
+        {
+          "localized_name": "图片",
+          "name": "reference",
+          "shape": 7,
+          "type": "MOSS_REFS",
+          "link": 7
+        },
+        {
+          "localized_name": "预设特征强度数据",
+          "name": "preset_strengths",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "preset_strengths"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "提取并保存预设",
+          "name": "warmup",
+          "shape": 7,
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "warmup"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "临时使用参考图（不保存）",
+          "name": "temporary",
+          "shape": 7,
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "temporary"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "预设特征提示词数据",
+          "name": "feature_prompts",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "feature_prompts"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "特征权重模式",
+          "name": "semantic_weight_mode",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "semantic_weight_mode"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "特征作用域",
+          "name": "feature_scope",
+          "shape": 7,
+          "type": "MOSS_FEATURE_SCOPE",
+          "link": null
+        },
+        {
+          "localized_name": "项目模式",
+          "name": "project_mode",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "project_mode"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "骨架正面条件",
+          "name": "pose_positive",
+          "shape": 7,
+          "type": "CONDITIONING",
+          "link": null
+        },
+        {
+          "localized_name": "骨架负面条件",
+          "name": "pose_negative",
+          "shape": 7,
+          "type": "CONDITIONING",
+          "link": null
+        },
+        {
+          "localized_name": "骨架图（自动读取预设外观）",
+          "name": "pose_image",
+          "shape": 7,
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "localized_name": "预设显存模式",
+          "name": "kv_mode",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "kv_mode"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "内存/显存模式",
+          "name": "memory_mode",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "memory_mode"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "生成控制",
+          "name": "generation_control",
+          "shape": 7,
+          "type": "MOSS_GENERATION_CONTROL",
+          "link": 8
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "图片",
+          "name": "图片",
+          "type": "IMAGE",
+          "links": [
+            9
+          ]
+        }
+      ],
+      "title": "生图 · 角色预设（简易 / 实验）",
+      "widgets_values": [
+        "新建预设",
+        "我的角色",
+        "snapref_moss_v1_pre1.safetensors",
+        "Anime illustration. Walking across an old stone bridge at sunrise. Waist-up view, soft natural light.",
+        "extra character, duplicate, deformed hands, text, watermark",
+        384,
+        576,
+        32,
+        "fixed",
+        14,
+        4,
+        "euler",
+        "simple",
+        false,
+        1,
+        1,
+        1024,
+        "{}",
+        false,
+        false,
+        "{}",
+        "手动",
+        "简略模式",
+        "自动",
+        "自动",
+        "",
+        ""
+      ],
+      "widgets_values_named": {
+        "preset": "新建预设",
+        "new_name": "我的角色",
+        "adapter": "snapref_moss_v1_pre1.safetensors",
+        "prompt": "Anime illustration. Walking across an old stone bridge at sunrise. Waist-up view, soft natural light.",
+        "negative_prompt": "extra character, duplicate, deformed hands, text, watermark",
+        "width": 384,
+        "height": 576,
+        "seed": 32,
+        "control_after_generate": "fixed",
+        "steps": 14,
+        "cfg": 4,
+        "sampler": "euler",
+        "scheduler": "simple",
+        "skip_layer": false,
+        "strength": 1,
+        "fidelity": 1,
+        "token_per_image": 1024,
+        "preset_strengths": "{}",
+        "warmup": false,
+        "temporary": false,
+        "feature_prompts": "{}",
+        "semantic_weight_mode": "手动",
+        "project_mode": "简略模式",
+        "kv_mode": "自动",
+        "memory_mode": "自动",
+        "moss_preset_toolbar": "",
+        "moss_feature_panel": ""
+      }
+    },
+    {
+      "id": 7,
+      "type": "SaveImage",
+      "pos": [
+        1616,
+        92
+      ],
+      "size": [
+        398,
+        484
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "properties": {
+        "moss_region": "generate",
+        "moss_module": "generate",
+        "moss_module_label": "生图"
+      },
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 9
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": []
+        }
+      ],
+      "title": "生图输出",
+      "widgets_values": [
+        "MOSS-Unified/generate"
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "MOSS-Unified/generate"
+      }
+    },
+    {
+      "id": 8,
+      "type": "MossGenerationControl",
+      "pos": [
+        1616,
+        634
+      ],
+      "size": [
+        398,
+        226
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "生成控制",
+          "type": "MOSS_GENERATION_CONTROL",
+          "links": [
+            8
+          ]
+        }
+      ],
+      "title": "生成控制 · 作用域与骨架",
+      "properties": {
+        "Node name for S&R": "MossGenerationControl",
+        "moss_region": "generate",
+        "moss_module": "generate",
+        "moss_module_label": "生图"
+      },
+      "widgets_values": [
+        "未选择",
+        1.0,
+        "{}",
+        ""
+      ],
+      "widgets_values_named": {
+        "pose_lora": "未选择",
+        "pose_strength": 1.0,
+        "boxes_json": "{}",
+        "skeleton_json": ""
+      }
+    },
+    {
+      "id": 9,
+      "type": "Note",
+      "pos": [
+        32,
+        826
+      ],
+      "size": [
+        320,
+        198
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "使用说明 · 统一工作流",
+      "properties": {
+        "text": "统一工作流 · 生图与重绘\n\n【工作区大开关】左上角按钮切换「生图 / 重绘」。非当前区会静音并隐藏，只运行当前区，不会同时生成两张图。\n\n【生图区（默认 · 简易模式）】在「参考图」节点添加同一角色的图片并绘制角色；在「生图」节点点「创建角色」保存预设，填写提示词后运行。\n顶部「模式」切到「实验模式」后，可训练多个特征（脸 / 头发 / 服装 / 帽子 / 自定义），也可对只有「角色」的旧预设点「追加参考特征到当前预设」，保留旧特征并追加新特征。可配合「生成控制」涂选作用域、画骨架调整姿态。\n\n【重绘区】把开关切到「重绘」，在「重绘工作台」节点选择已有角色预设。\n1. 点「历史出图」选择刚生成的图片（或「输入图片」/「上传底图」）。\n2. 在图片上直接用「画笔 / 橡皮 / 矩形 / 套索」涂选要重绘的区域；右侧选择要重绘的特征（如 角色 / 服装），可单独启用并调强度与噪声（噪声 0=跟随底图，1=脱离底图生成该特征）；涂选区域外保留底图。\n3. 无需填写提示词，直接运行。完成后新图自动显示在节点里并保存到输出目录。\n只有涂选区域会重绘，蒙版外像素保留底图。节点内保留宽高、种子、步数、CFG、采样器等生图参数与预选预设。"
+      },
+      "widgets_values": [
+        "在「MOSS 模块中控」选择本次要运行的模块。\n重绘默认静音。打开重绘后，在重绘工作台点「用最近成图」并涂选区域。"
+      ],
+      "widgets_values_named": {
+        "text": "在「MOSS 模块中控」选择本次要运行的模块。\n重绘默认静音。打开重绘后，在重绘工作台点「用最近成图」并涂选区域。"
+      },
+      "color": "#4b5a3f",
+      "bgcolor": "#26301f"
+    },
+    {
+      "id": 10,
+      "type": "MossRepaintStudio",
+      "pos": [
+        2070,
+        92
+      ],
+      "size": [
+        850,
+        1060
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 2,
+      "properties": {
+        "Node name for S&R": "MossRepaintStudio",
+        "moss_region": "repaint",
+        "moss_repaint_from_generation": true,
+        "moss_module": "repaint",
+        "moss_module_label": "重绘"
+      },
+      "inputs": [
+        {
+          "localized_name": "MOSS-Image 模型",
+          "name": "model",
+          "type": "MODEL",
+          "link": 10
+        },
+        {
+          "localized_name": "MOSS 文本编码器",
+          "name": "clip",
+          "type": "CLIP",
+          "link": 11
+        },
+        {
+          "localized_name": "FLUX.2 VAE",
+          "name": "vae",
+          "type": "VAE",
+          "link": 12
+        },
+        {
+          "localized_name": "角色预设",
+          "name": "preset",
+          "type": "COMBO",
+          "widget": {
+            "name": "preset"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "SnapRef 适配器",
+          "name": "adapter",
+          "type": "COMBO",
+          "widget": {
+            "name": "adapter"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "canvas_width",
+          "name": "canvas_width",
+          "type": "INT",
+          "widget": {
+            "name": "canvas_width"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "canvas_height",
+          "name": "canvas_height",
+          "type": "INT",
+          "widget": {
+            "name": "canvas_height"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "羽化（像素）",
+          "name": "feather",
+          "type": "FLOAT",
+          "widget": {
+            "name": "feather"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "局部重绘强度",
+          "name": "layout_denoise",
+          "type": "FLOAT",
+          "widget": {
+            "name": "layout_denoise"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "宽度",
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "高度",
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "种子",
+          "name": "seed",
+          "type": "INT",
+          "widget": {
+            "name": "seed"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "采样步数",
+          "name": "steps",
+          "type": "INT",
+          "widget": {
+            "name": "steps"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "CFG",
+          "name": "cfg",
+          "type": "FLOAT",
+          "widget": {
+            "name": "cfg"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "采样器",
+          "name": "sampler",
+          "type": "COMBO",
+          "widget": {
+            "name": "sampler"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "调度器",
+          "name": "scheduler",
+          "type": "COMBO",
+          "widget": {
+            "name": "scheduler"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "跳层引导",
+          "name": "skip_layer",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "skip_layer"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "参考强度",
+          "name": "strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "参考保真",
+          "name": "fidelity",
+          "type": "FLOAT",
+          "widget": {
+            "name": "fidelity"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "Token/张",
+          "name": "token_per_image",
+          "type": "INT",
+          "widget": {
+            "name": "token_per_image"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "LoRA",
+          "name": "lora",
+          "shape": 7,
+          "type": "MODEL",
+          "link": null
+        },
+        {
+          "localized_name": "base_file",
+          "name": "base_file",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "base_file"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "scope_layers",
+          "name": "scope_layers",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "scope_layers"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "预设显存模式",
+          "name": "kv_mode",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "kv_mode"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "内存/显存模式",
+          "name": "memory_mode",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "memory_mode"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "输出文件名前缀",
+          "name": "filename_prefix",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "filename_prefix"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "重绘图片",
+          "name": "重绘图片",
+          "type": "IMAGE",
+          "links": []
+        }
+      ],
+      "title": "重绘 · 手绘工作台（底图 / 涂选特征 / 无提示词局部重绘）",
+      "widgets_values": [
+        "新建预设",
+        "snapref_moss_v1_pre1.safetensors",
+        384,
+        576,
+        4,
+        0.75,
+        384,
+        576,
+        32,
+        "fixed",
+        14,
+        4,
+        "euler",
+        "simple",
+        false,
+        1,
+        1,
+        1024,
+        "",
+        "[]",
+        "自动",
+        "自动",
+        "MOSS-Unified/repaint",
+        ""
+      ],
+      "widgets_values_named": {
+        "preset": "新建预设",
+        "adapter": "snapref_moss_v1_pre1.safetensors",
+        "canvas_width": 384,
+        "canvas_height": 576,
+        "feather": 4,
+        "layout_denoise": 0.75,
+        "width": 384,
+        "height": 576,
+        "seed": 32,
+        "control_after_generate": "fixed",
+        "steps": 14,
+        "cfg": 4,
+        "sampler": "euler",
+        "scheduler": "simple",
+        "skip_layer": false,
+        "strength": 1,
+        "fidelity": 1,
+        "token_per_image": 1024,
+        "base_file": "",
+        "scope_layers": "[]",
+        "kv_mode": "自动",
+        "memory_mode": "自动",
+        "filename_prefix": "MOSS-Unified/repaint",
+        "moss_repaint_studio": ""
+      }
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      6,
+      0,
+      "MODEL"
+    ],
+    [
+      2,
+      2,
+      0,
+      6,
+      1,
+      "CLIP"
+    ],
+    [
+      3,
+      3,
+      0,
+      6,
+      2,
+      "VAE"
+    ],
+    [
+      7,
+      5,
+      0,
+      6,
+      20,
+      "MOSS_REFS"
+    ],
+    [
+      8,
+      8,
+      0,
+      6,
+      33,
+      "MOSS_GENERATION_CONTROL"
+    ],
+    [
+      9,
+      6,
+      0,
+      7,
+      0,
+      "IMAGE"
+    ],
+    [
+      10,
+      1,
+      0,
+      10,
+      0,
+      "MODEL"
+    ],
+    [
+      11,
+      2,
+      0,
+      10,
+      1,
+      "CLIP"
+    ],
+    [
+      12,
+      3,
+      0,
+      10,
+      2,
+      "VAE"
+    ]
+  ],
+  "groups": [
+    {
+      "id": 2,
+      "title": "共用模型",
+      "bounding": [
+        12,
+        48,
+        360,
+        535
+      ],
+      "color": "#435676",
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "模块与说明",
+      "bounding": [
+        12,
+        584,
+        360,
+        465
+      ],
+      "color": "#4f5f45",
+      "flags": {}
+    },
+    {
+      "id": 4,
+      "title": "生图",
+      "bounding": [
+        390,
+        45,
+        1646,
+        1224
+      ],
+      "color": "#356678",
+      "flags": {
+        "moss_region": "generate"
+      }
+    },
+    {
+      "id": 5,
+      "title": "重绘",
+      "bounding": [
+        2048,
+        45,
+        902,
+        1130
+      ],
+      "color": "#7a5a35",
+      "flags": {
+        "moss_region": "repaint"
+      }
+    }
+  ],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.43,
+      "offset": [
+        32,
+        40
+      ]
+    },
+    "frontendVersion": "1.61.16"
+  },
+  "version": 0.4
+}

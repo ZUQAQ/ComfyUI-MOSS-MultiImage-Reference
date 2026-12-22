@@ -2,20 +2,24 @@ from __future__ import annotations
 
 import torch
 import logging
+import gc
 from comfy_api.latest import io, ui
 
 from ._snapref.core import runtime as RT
 from .feature_annotations import Control
 from .feature_scope import MossScope, apply_scope, compatible_scope, select_subject_scope
+from .generation_control import MossGenerationControlType
 from .scope_policy import KEEP_UNPAINTED, LOCAL_MODE, ONLY_DRAWN, TEXT_MODE, select_scoped_controls
-from .scope_draft import draft_latent
+from .scope_draft import apply_layer_noise, draft_latent
 from .pose_protection import align_protection, protect_controls, retain_protected_pixels
 from .semantic_weights import recommend_weights
-from .feature_prompts import fill_preset_prompts, load_preset_prompts, merge_positive_prompt, resolve_prompts
-from .model_bridge import KV_AUTO, KV_MODES, KV_RESIDENT, KV_STREAM, PresetReader, compile_groups, file_revision, model_identity, validate_controls
+from .feature_prompts import apply_pose_guidance, fill_preset_prompts, load_preset_prompts, merge_positive_prompt, resolve_prompts
+from .model_bridge import (KV_AUTO, KV_MODES, KV_RESIDENT, KV_STREAM, MEMORY_AUTO, MEMORY_BOTH,
+                           MEMORY_LOW_RAM, MEMORY_LOW_VRAM, MEMORY_MODES, PresetReader, compile_groups,
+                           file_revision, model_identity, validate_controls)
 from .moss_refs import MossRefs, read_payload
 from .nodes import _choices, _directories, _existing
-from .reference_cards import collect_card_sources, parse_cards
+from .reference_cards import collect_card_sources, feature_categories, parse_cards
 from .reference_appearance import describe_sources
 from .reference_slots import apply_preset_strengths
 from .scope_conflicts import restore_muted_scope_features, scope_repair_message
@@ -79,18 +83,22 @@ class MossCharacterPresetImage(io.ComfyNode):
                 io.Image.Input("pose_image", optional=True, lazy=True, display_name="骨架图（自动读取预设外观）"),
                 io.Combo.Input("kv_mode", KV_MODES, default=KV_AUTO, optional=True, advanced=True,
                                display_name="预设显存模式"),
+                io.Combo.Input("memory_mode", MEMORY_MODES, default=MEMORY_AUTO, optional=True,
+                               display_name="内存/显存模式"),
+                MossGenerationControlType.Input("generation_control", optional=True, lazy=True, display_name="生成控制"),
             ],
             outputs=[io.Image.Output(display_name="图片")],
         )
 
     @classmethod
     def check_lazy_status(cls, preset=None, warmup=False, temporary=False,
-                          reference=..., feature_scope=..., pose_positive=..., pose_negative=..., pose_image=..., **kwargs):
+                          reference=..., feature_scope=..., pose_positive=..., pose_negative=..., pose_image=...,
+                          generation_control=..., **kwargs):
         needed = requested_stage_inputs(new_preset=preset == NEW_PRESET, saving=warmup, temporary=temporary,
                                         reference=reference, feature_scope=feature_scope)
         if not warmup and preset != NEW_PRESET:
             needed += [name for name, value in (("pose_positive", pose_positive), ("pose_negative", pose_negative),
-                                                ("pose_image", pose_image))
+                                                ("pose_image", pose_image), ("generation_control", generation_control))
                        if value is None]
         return needed
 
@@ -113,7 +121,7 @@ class MossCharacterPresetImage(io.ComfyNode):
                 warmup=False, lora=None, reference=None, temporary=False,
                 feature_prompts="{}", semantic_weight_mode="手动", feature_scope=None,
                 project_mode=EXPERIMENTAL_MODE, pose_positive=None, pose_negative=None, pose_image=None,
-                kv_mode=KV_AUTO) -> io.NodeOutput:
+                kv_mode=KV_AUTO, memory_mode=MEMORY_AUTO, generation_control=None) -> io.NodeOutput:
         import comfy.model_management as mm
         from comfy_extras.nodes_slg import SkipLayerGuidanceDiTSimple
         from nodes import CLIPTextEncode, VAEDecode, common_ksampler
@@ -128,16 +136,20 @@ class MossCharacterPresetImage(io.ComfyNode):
         if simple and (warmup or temporary) and preset != NEW_PRESET:
             raise ValueError("请在简略模式下选择新建预设来提取主体，避免把主体写入已有的多特征预设。")
         sources = collect_card_sources(cards, images, masks, subject_only=simple) if cards or (simple and images) else ()
+        categories = feature_categories(cards)
         if (warmup or temporary) and not sources:
             raise ValueError("请先连接参考图，启用图片并选择要保存的特征。")
         preset_dir, adapter_dir = _directories()
         target = preset_path(preset_dir, preset, new_name)
         path = _existing(adapter_dir, adapter)
+        low_vram = memory_mode in (MEMORY_LOW_VRAM, MEMORY_BOTH)
+        low_ram = memory_mode in (MEMORY_LOW_RAM, MEMORY_BOTH)
+        effective_kv_mode = KV_STREAM if (low_vram or low_ram) else kv_mode
         sample_model = lora if lora is not None else model
         dm, loaded_adapter, identity = model_identity(sample_model, path)
         stored, revision = update_preset(target, preset == NEW_PRESET, sample_model, vae,
                                          (dm, loaded_adapter, identity), sources, None, token_per_image,
-                                         persist=warmup)
+                                         persist=warmup, lazy_kv=True)
         if warmup:
             import folder_paths
             from comfy_execution.graph import ExecutionBlocker
@@ -146,7 +158,9 @@ class MossCharacterPresetImage(io.ComfyNode):
             pending = [source for source in sources if source.name not in existing]
             if pending:
                 try:
-                    descriptions = describe_sources(pending, folder_paths.models_dir, adapter_dir.parent)
+                    descriptions = describe_sources(
+                        pending, folder_paths.models_dir, adapter_dir.parent, categories=categories
+                    )
                     added = fill_preset_prompts(preset_dir, target.name, descriptions)
                     if added:
                         info["moss_appearance_saved"] = [added]
@@ -156,6 +170,20 @@ class MossCharacterPresetImage(io.ComfyNode):
                     logging.warning("MOSS saved %s without reference descriptions: %s", target.name, exc)
                     info["moss_appearance_notice"] = [str(exc)]
             return io.NodeOutput(ExecutionBlocker(None), ui=info)
+        if generation_control is not None:
+            scoped = generation_control.scope(width, height)
+            if scoped is not None:
+                if feature_scope is not None:
+                    raise ValueError("请在「生成控制」与旧版「特征作用域」之间选择一个作用域来源。")
+                feature_scope = scoped
+            if generation_control.joints:
+                if any(value is not None for value in (pose_image, pose_positive, pose_negative)):
+                    raise ValueError("请在「生成控制」与旧版骨架连线之间选择一个骨架来源。")
+                from nodes import LoraLoaderModelOnly
+
+                pose_image = generation_control.pose_image(width, height)
+                sample_model, = LoraLoaderModelOnly().load_lora_model_only(
+                    sample_model, generation_control.pose_lora, generation_control.pose_strength)
         supplied_conditions = pose_positive is not None or pose_negative is not None
         direct_pose = pose_image is not None or supplied_conditions
         if pose_image is not None and supplied_conditions:
@@ -236,7 +264,7 @@ class MossCharacterPresetImage(io.ComfyNode):
         if groups and strength > 0:
             RT.hook_memory_release()
             reader = PresetReader(sample_model, loaded_adapter, stored, revision, groups, strength,
-                                  fidelity, allow_native_reference=direct_pose, kv_mode=kv_mode)
+                                  fidelity, allow_native_reference=direct_pose, kv_mode=effective_kv_mode)
             sample_model = reader.patch(sample_model)
         if skip_layer:
             sample_model = SkipLayerGuidanceDiTSimple.execute(sample_model, 0.0, 1.0, "", "22").result[0]
@@ -251,10 +279,11 @@ class MossCharacterPresetImage(io.ComfyNode):
                 saved_appearance[SUBJECT] = saved_appearance[original]
             appearance_prompt = merge_positive_prompt(prompt.strip() or "single character, follow the skeleton pose",
                                                        saved_appearance, stored.sources, controls)
+            appearance_prompt, pose_negative = apply_pose_guidance(appearance_prompt, negative_prompt)
             scaled = common_upscale(pose_image.movedim(-1, 1), width, height, "nearest-exact", "disabled")
             images = {"image_0": scaled.movedim(1, -1)}
             positive = TextEncodeMOSSImageEdit.execute(clip, appearance_prompt, "ai-toolkit", images, vae).result[0]
-            negative = TextEncodeMOSSImageEdit.execute(clip, negative_prompt, "ai-toolkit", images, vae).result[0]
+            negative = TextEncodeMOSSImageEdit.execute(clip, pose_negative, "ai-toolkit", images, vae).result[0]
         elif direct_pose:
             positive, negative = pose_positive, pose_negative
         else:
@@ -272,20 +301,41 @@ class MossCharacterPresetImage(io.ComfyNode):
                 locked = align_protection(protected, width, height)
                 blend = blend.masked_fill(locked, 0)
                 latent["noise_mask"] = blend[..., 0].contiguous()
+            layer_noise = getattr(feature_scope, "layer_noise", None)
+            if layer_noise:
+                noise_masks = {control.name: control.mask for control in scoped_controls
+                               if control.mask is not None and float(layer_noise.get(control.name, 0.0) or 0.0) > 0}
+                if noise_masks:
+                    apply_layer_noise(latent, noise_masks, layer_noise, seed, width, height, protected=locked)
             denoise = feature_scope.denoise
-        sampled, = common_ksampler(sample_model, seed, steps, cfg, sampler, scheduler,
-                                   positive, negative, latent, denoise=denoise)
-        result, = VAEDecode().decode(vae, sampled)
-        if blend is not None:
-            result = retain_protected_pixels(draft, result, blend, locked)
+        try:
+            sampled, = common_ksampler(sample_model, seed, steps, cfg, sampler, scheduler,
+                                       positive, negative, latent, denoise=denoise)
+            result, = VAEDecode().decode(vae, sampled)
+            if blend is not None:
+                result = retain_protected_pixels(draft, result, blend, locked)
+        finally:
+            if low_vram or low_ram:
+                RT.STORE.clear()
+                mm.soft_empty_cache()
+                if low_ram:
+                    gc.collect()
         preview = ui.PreviewImage(result)
-        if semantic_report is not None or feature_scope or simple or skipped_scope or direct_pose or reader:
+        if (semantic_report is not None or feature_scope or simple or skipped_scope or direct_pose or reader
+                or memory_mode != MEMORY_AUTO):
             payload = preview.as_dict()
             payload["moss_project_mode"] = [project_mode]
             if reader:
                 payload["moss_kv_cache"] = [{"mode": KV_STREAM if reader.streaming_active else KV_RESIDENT,
-                                            "total_bytes": reader.kv_total_bytes,
-                                            "layer_bytes": reader.kv_layer_bytes}]
+                                             "total_bytes": reader.kv_total_bytes,
+                                             "layer_bytes": reader.kv_layer_bytes}]
+                payload["moss_memory_mode"] = [{"mode": memory_mode, "low_vram": low_vram,
+                                               "low_ram": low_ram,
+                                               "disk_backed": bool(getattr(stored.kv, "is_disk_backed", False))}]
+            elif memory_mode != MEMORY_AUTO:
+                payload["moss_memory_mode"] = [{"mode": memory_mode, "low_vram": low_vram,
+                                               "low_ram": low_ram,
+                                               "disk_backed": bool(getattr(stored.kv, "is_disk_backed", False))}]
             if direct_pose:
                 payload["moss_direct_pose"] = [True]
             if appearance_prompt is not None:

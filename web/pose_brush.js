@@ -1,4 +1,5 @@
 import {POSE_JOINTS, POSE_EDGES, POSE_STROKES, applyPoseStroke} from "./pose_geometry.js";
+import {inferStickFigure} from "./stick_figure.js";
 
 const jointKeys = Object.keys(POSE_JOINTS);
 
@@ -29,7 +30,7 @@ function clonePose(p) {
   return out;
 }
 
-export function createPoseBrush({getSize, getBackground, initial, fitSubject, onSave, onClose}) {
+export function createPoseBrush({getSize, getBackground, initial, fitSubject, autoStick = false, embedded = false, onSave, onClose}) {
   const style = document.createElement("style");
   style.textContent = `.pb-wrap{font:14px/1.4 system-ui,sans-serif;color:#e8e8e8;background:#111;padding:10px;border-radius:8px;max-width:100%;box-sizing:border-box}
 .pb-wrap *{box-sizing:border-box}
@@ -57,6 +58,7 @@ export function createPoseBrush({getSize, getBackground, initial, fitSubject, on
   const optJoint = new Option("画关节/拖关节", "joint");
   const optStroke = new Option("线段画笔", "stroke");
   modeSel.append(optJoint, optStroke);
+  if (autoStick) modeSel.prepend(new Option("画火柴人", "stick"));
   bar.appendChild(modeSel);
 
   const jointSel = document.createElement("select");
@@ -73,8 +75,13 @@ export function createPoseBrush({getSize, getBackground, initial, fitSubject, on
   const bgChk = document.createElement("input");
   bgChk.type = "checkbox";
   bgChk.checked = true;
-  bgLabel.append(bgChk, "显示底图");
+  bgLabel.append(bgChk, autoStick ? "显示作用域" : "显示底图");
   bar.appendChild(bgLabel);
+
+  const inferBtn = document.createElement("button");
+  inferBtn.type = "button";
+  inferBtn.textContent = "识别火柴人并生成骨架";
+  if (autoStick) bar.appendChild(inferBtn);
 
   const undoBtn = document.createElement("button");
   undoBtn.type = "button";
@@ -109,12 +116,12 @@ export function createPoseBrush({getSize, getBackground, initial, fitSubject, on
   const saveBtn = document.createElement("button");
   saveBtn.type = "button";
   saveBtn.textContent = "保存骨架";
-  bar.appendChild(saveBtn);
+  if (!embedded) bar.appendChild(saveBtn);
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
-  closeBtn.textContent = fitSubject ? "返回主体权重" : "返回特征图层";
-  bar.appendChild(closeBtn);
+  closeBtn.textContent = autoStick ? "返回作用域" : fitSubject ? "返回主体权重" : "返回特征图层";
+  if (!embedded) bar.appendChild(closeBtn);
 
   const stage = document.createElement("div");
   stage.className = "pb-stage";
@@ -136,7 +143,8 @@ export function createPoseBrush({getSize, getBackground, initial, fitSubject, on
   // State
   let pose = sanitizePose(initial);
   let history = [];
-  let mode = "joint";
+  let mode = autoStick && !validEdges(pose) ? "stick" : "joint";
+  let strokes = [];
   let currentJoint = jointKeys[0];
   let strokePath = [];
   let dragging = null;
@@ -158,13 +166,18 @@ export function createPoseBrush({getSize, getBackground, initial, fitSubject, on
     undoBtn.disabled = history.length === 0;
     jointSel.disabled = mode !== "joint";
     strokeSel.disabled = mode !== "stroke";
+    jointSel.hidden = autoStick && mode !== "joint";
+    strokeSel.hidden = autoStick && mode !== "stroke";
+    inferBtn.hidden = mode !== "stick";
+    inferBtn.disabled = strokes.length < 2;
     curLabel.textContent = mode === "joint"
       ? `${POSE_JOINTS[currentJoint]}${pose.joints[currentJoint] ? "（已放置，可拖动）" : "（点击画布放置）"}`
+      : mode === "stick" ? "头画圆圈，躯干画一条竖线，每条手臂和腿各画一笔；画完四肢会自动生成骨架。"
       : `${strokeSel.value}（从靠近躯干的一端画向手腕或脚踝）`;
   }
 
   function pushHistory() {
-    history.push(clonePose(pose));
+    history.push({pose: clonePose(pose), strokes});
     if (history.length > 20) history.shift();
   }
 
@@ -204,6 +217,17 @@ export function createPoseBrush({getSize, getBackground, initial, fitSubject, on
     ctx.fillRect(0, 0, W, H);
     if (bgChk.checked && bgImage && bgReady) {
       try { ctx.drawImage(bgImage, 0, 0, W, H); } catch {}
+    }
+    if (mode === "stick") {
+      ctx.lineWidth = Math.max(2, W / 220);
+      ctx.strokeStyle = "#e7eaf1";
+      ctx.lineCap = "round";
+      for (const points of strokes) {
+        ctx.beginPath();
+        ctx.moveTo(points[0][0] * W, points[0][1] * H);
+        for (const [x, y] of points.slice(1)) ctx.lineTo(x * W, y * H);
+        ctx.stroke();
+      }
     }
     // edges
     ctx.lineWidth = Math.max(2, W / 160);
@@ -301,7 +325,21 @@ export function createPoseBrush({getSize, getBackground, initial, fitSubject, on
     if (d.stroke) {
       const path = [...strokePath, toNorm(e)];
       strokePath = [];
-      if (path.length >= 2) {
+      if (mode === "stick") {
+        if (path.some(p => Math.hypot((p[0] - path[0][0]) * size.width, (p[1] - path[0][1]) * size.height) > 3)) {
+          pushHistory();
+          strokes = [...strokes, path].slice(-32);
+        }
+        setStatus(`已画 ${strokes.length} 笔`);
+        try {
+          const inferred = inferStickFigure(strokes, size.width / size.height);
+          if (Object.keys(inferred.joints).length === 14) {
+            pose = inferred;
+            modeSel.value = mode = "joint";
+            setStatus("骨架已根据火柴人生成。拖动彩色关节调整姿势，再保存骨架。");
+          }
+        } catch {}
+      } else if (path.length >= 2) {
         try {
           pushHistory();
           const res = applyPoseStroke(pose, strokeSel.value, path);
@@ -327,7 +365,7 @@ export function createPoseBrush({getSize, getBackground, initial, fitSubject, on
     if (d.stroke) {
       strokePath = [];
     } else if (history.length) {
-      pose = history.pop();
+      ({pose, strokes} = history.pop());
     }
     setStatus("操作已取消");
     updateControls();
@@ -346,7 +384,7 @@ export function createPoseBrush({getSize, getBackground, initial, fitSubject, on
   bgChk.addEventListener("change", draw);
   undoBtn.addEventListener("click", () => {
     if (!history.length) return;
-    pose = history.pop();
+    ({pose, strokes} = history.pop());
     setStatus("已撤销");
     updateControls();
     draw();
@@ -354,18 +392,47 @@ export function createPoseBrush({getSize, getBackground, initial, fitSubject, on
   clearBtn.addEventListener("click", () => {
     pushHistory();
     pose = {joints: {}};
+    strokes = [];
     strokePath = [];
     setStatus("已清空骨架");
     updateControls();
     draw();
   });
-  saveBtn.addEventListener("click", async () => {
-    if (validEdges(pose) < 2 || Object.keys(pose.joints).length < 3) {
-      setStatus("至少需要 2 条有效连线且 3 个关节", true);
-      return;
-    }
+  inferBtn.onclick = () => {
     try {
-      const result = await onSave?.(clonePose(pose));
+      const inferred = inferStickFigure(strokes, size.width / size.height);
+      const missing = jointKeys.filter(k => !inferred.joints?.[k]);
+      if (missing.length) {
+        throw new Error(`已识别 ${jointKeys.length - missing.length}/14 个关节，缺少：${missing.map(k => POSE_JOINTS[k]).join("、")}。请补画缺失肢体（每条单独一笔），或切换到「画关节/拖关节」手动补齐。`);
+      }
+      pushHistory();
+      pose = inferred;
+      modeSel.value = mode = "joint";
+      setStatus("骨架已生成。拖动彩色关节调整姿势，再保存骨架。");
+      updateControls();
+      draw();
+    } catch (error) {
+      setStatus(error.message, true);
+    }
+  };
+  function readPose() {
+    if (!Object.keys(pose.joints).length && !strokes.length) return null;
+    if (validEdges(pose) < 2 || Object.keys(pose.joints).length < 3) {
+      throw new Error("请先识别火柴人，或至少放置 3 个相连的关节。");
+    }
+    if (autoStick) {
+      const missing = jointKeys.filter(k => !pose.joints?.[k]);
+      if (missing.length) {
+        throw new Error(`保存前需要补齐 14 个关节。缺少：${missing.map(k => POSE_JOINTS[k]).join("、")}。`);
+      }
+    }
+    return clonePose(pose);
+  }
+  saveBtn.addEventListener("click", async () => {
+    try {
+      const next = readPose();
+      if (!next) return;
+      const result = await onSave?.(next);
       setStatus(result === false ? "保存未完成" : "保存成功", result === false);
     } catch (err) {
       setStatus("保存失败: " + (err && err.message || err), true);
@@ -399,6 +466,7 @@ export function createPoseBrush({getSize, getBackground, initial, fitSubject, on
 
   return {
     element: wrap,
+    readPose,
     refresh() {
       loadBackground();
       resize();

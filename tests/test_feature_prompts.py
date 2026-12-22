@@ -75,6 +75,23 @@ class FeaturePromptTests(unittest.TestCase):
         self.assertEqual(fp.merge_positive_prompt("", prompts, sources, controls), "blue cap, smile")
         self.assertEqual(fp.merge_positive_prompt("base", {}, sources, controls), "base")
 
+    def test_pose_guidance_keeps_user_prompts_and_avoids_duplicates(self):
+        positive, negative = fp.apply_pose_guidance("girl on a bridge", "bad anatomy")
+        self.assertIn("girl on a bridge", positive)
+        self.assertIn("Follow the pose and joint positions shown in the skeleton.", positive)
+        self.assertIn("bad anatomy", negative)
+        self.assertIn("extra people", negative)
+        self.assertIn("extra limbs", negative)
+        self.assertIn("cropped figure", negative)
+
+        again_positive, again_negative = fp.apply_pose_guidance(positive, negative)
+        self.assertEqual(again_positive, positive)
+        self.assertEqual(again_negative, negative)
+        self.assertEqual(fp.apply_pose_guidance("", ""), (
+            "Follow the pose and joint positions shown in the skeleton.",
+            "extra people, extra limbs, cropped figure",
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,26 +31,25 @@ function selector(title, options, initial) {
 }
 
 export function openSubjectMaskEditor({card, imageUrl, models, recognize, onSave}) {
-  const dialog = element("dialog", "mcr-dialog");
-  dialog.style.width = "min(760px, 92vw)";
+  const dialog = element("dialog", "mcr-dialog mcr-subject-editor");
   dialog.setAttribute("aria-label", "绘制角色选区");
   dialog.addEventListener("keydown", event => event.stopPropagation());
-  const heading = element("div", "mcr-dialog-title", "绘制角色选区");
-  const settings = element("div", "mcr-row");
-  settings.style.flexWrap = "wrap";
+  const heading = element("h2", "mcr-dialog-title", "绘制角色选区");
+  const settings = element("fieldset", "mcr-subject-settings");
+  settings.append(element("legend", "", "模型辅助"));
   const model = selector("绘制模型", models, card.subject_backend || "auto");
   const quality = selector("绘制精度", [["fast","快速"],["standard","标准"],["fine","精细"]],
                            card.subject_quality || "standard");
-  const toolbar = element("div", "mcr-mask-toolbar");
+  const toolbar = element("div", "mcr-mask-toolbar mcr-subject-tools");
+  toolbar.setAttribute("aria-label", "手动绘制工具");
   const viewport = element("div", "mcr-viewport");
-  viewport.style.maxHeight = "56vh";
   const canvas = document.createElement("canvas");
   canvas.setAttribute("aria-label", "主体蒙版画布");
   canvas.style.marginInline = "auto";
   viewport.append(canvas);
   const status = element("div", "mcr-progress", "正在加载参考图…");
   status.setAttribute("role", "status");
-  const actions = element("div", "mcr-dialog-actions");
+  const actions = element("footer", "mcr-dialog-actions mcr-subject-actions");
 
   let selection = card.subject_selection;
   const draft = {
@@ -68,6 +67,7 @@ export function openSubjectMaskEditor({card, imageUrl, models, recognize, onSave
     onSave(selection, model.select.value, quality.select.value);
     dialog.close();
   });
+  save.classList.add("mcr-subject-save");
   const reset = button("使用整图", async () => {
     try {
       await editor.replaceLayerMask(ROLE, null);
@@ -76,6 +76,7 @@ export function openSubjectMaskEditor({card, imageUrl, models, recognize, onSave
       status.textContent = error.message;
     }
   });
+  reset.classList.add("mcr-subject-reset");
   const automatic = button("按模型绘制", async () => {
     automatic.disabled = save.disabled = reset.disabled = true;
     model.select.disabled = quality.select.disabled = true;

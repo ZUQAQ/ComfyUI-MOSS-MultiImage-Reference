@@ -18,6 +18,54 @@ SOURCE_KEY_PREFIX = "source."
 KV_SHAPE_TAIL = (42, 2, 3072)
 KV_DIM = 5
 KV_DTYPES = (torch.bfloat16, torch.float16, torch.float32)
+_DTYPE_BY_NAME = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}
+
+
+class DiskKV:
+    """A validated preset KV tensor read layer-by-layer from disk.
+
+    Normal generation needs metadata and (optionally) one layer at a time, never
+    the whole CPU tensor.  Keeping this wrapper avoids materializing the full
+    preset in RAM merely to stream it to the GPU.
+    """
+
+    is_disk_backed = True
+
+    def __init__(self, path: str | Path, shape: tuple[int, ...], dtype: torch.dtype):
+        self.path = Path(path)
+        self.shape = tuple(shape)
+        self.dtype = dtype
+        self.device = torch.device("cpu")
+
+    def dim(self) -> int:
+        return len(self.shape)
+
+    def numel(self) -> int:
+        return math.prod(self.shape)
+
+    def element_size(self) -> int:
+        return torch.empty((), dtype=self.dtype).element_size()
+
+    def __getitem__(self, key: Any) -> torch.Tensor:
+        if (isinstance(key, tuple) and len(key) == 2 and key[0] == slice(None)
+                and isinstance(key[1], int)):
+            layer = key[1] if key[1] >= 0 else self.shape[1] + key[1]
+            if not 0 <= layer < self.shape[1]:
+                raise IndexError(f"kv layer {key[1]} out of range [0,{self.shape[1]})")
+            with safe_open(str(self.path), framework="pt", device="cpu") as handle:
+                return handle.get_slice(KV_KEY)[:, layer]
+        raise TypeError("DiskKV only supports kv[:, layer] indexing")
+
+    def _full(self) -> torch.Tensor:
+        with safe_open(str(self.path), framework="pt", device="cpu") as handle:
+            return handle.get_tensor(KV_KEY)
+
+    def index_select(self, dim: int, indices: torch.Tensor) -> torch.Tensor:
+        return self._full().index_select(dim, indices)
+
+    def to(self, device: Any = None, dtype: torch.dtype | None = None,
+           copy: bool = False) -> torch.Tensor:
+        return self._full().to(device=device, dtype=dtype, copy=copy)
 
 
 @dataclass(frozen=True)
@@ -30,7 +78,7 @@ class FeatureSource:
 
 @dataclass(frozen=True)
 class CharacterPreset:
-    kv: torch.Tensor
+    kv: torch.Tensor | DiskKV
     sources: tuple[FeatureSource, ...]
     compatibility: dict[str, str]
 
@@ -191,7 +239,7 @@ def _parse_manifest(raw: Any) -> tuple[list[dict[str, Any]], dict[str, str]]:
     return sources, compat
 
 
-def load_preset(path: str | Path) -> CharacterPreset:
+def load_preset(path: str | Path, *, lazy: bool = False) -> CharacterPreset:
     target = Path(path)
     try:
         with safe_open(str(target), framework="pt", device="cpu") as f:
@@ -264,10 +312,13 @@ def load_preset(path: str | Path) -> CharacterPreset:
 
             compat = _validate_compatibility(manifest_compat)
 
-            kv = f.get_tensor(KV_KEY)
-            _validate_kv(kv)
-            if tuple(kv.shape) != kv_shape:
-                raise ValueError(f"kv shape mismatch: header {kv_shape}, tensor {tuple(kv.shape)}")
+            if lazy:
+                kv = DiskKV(target, kv_shape, _DTYPE_BY_NAME[kv_dtype])
+            else:
+                kv = f.get_tensor(KV_KEY)
+                _validate_kv(kv)
+                if tuple(kv.shape) != kv_shape:
+                    raise ValueError(f"kv shape mismatch: header {kv_shape}, tensor {tuple(kv.shape)}")
     except ValueError:
         raise
     except OSError:

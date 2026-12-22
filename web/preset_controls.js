@@ -1,8 +1,8 @@
 import { quickModes, aspectModes } from "./quick_modes.js";
-import { galleryTile, moveCover } from "./gallery.js";
+import { moveCover } from "./gallery.js";
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { isSimple } from "./project_mode.js";
+import { EXPERIMENTAL_MODE, SIMPLE_MODE, isSimple } from "./project_mode.js";
 import { pruneUnavailableScope } from "./scope_layers.js";
 
 const NEW = "新建预设";
@@ -329,15 +329,23 @@ export function presetToolbar(node, { button, el, label }) {
   const newName = widget("new_name");
   const adapter = widget("adapter");
   const warmup = widget("warmup");
+  const mode = widget("project_mode");
   const area = el("div", "mcr-toolbar");
   if (!picker || !newName || !adapter) return { element: area, sync() {} };
-  for (const item of [picker, newName, adapter, warmup]) hideBackingWidget(item);
+  for (const item of [picker, newName, adapter, warmup, mode]) hideBackingWidget(item);
 
   const change = () => {
     node.graph?.change?.();
     node.setDirtyCanvas(true, true);
   };
   const first = el("div", "mcr-toolbar-row");
+  const modeRow = el("div", "mcr-toolbar-row mcr-mode-row");
+  modeRow.append(el("span", "mcr-toolbar-label", "模式"));
+  const modeSimple = button("简易模式", () => setMode(SIMPLE_MODE));
+  const modeExperimental = button("实验模式", () => setMode(EXPERIMENTAL_MODE));
+  modeSimple.classList.add("mcr-mode-btn");
+  modeExperimental.classList.add("mcr-mode-btn");
+  modeRow.append(modeSimple, modeExperimental);
   const presetSelect = el("select", "mcr-toolbar-select");
   presetSelect.setAttribute("aria-label", "预设");
   const adapterSelect = el("select", "mcr-toolbar-select");
@@ -356,14 +364,30 @@ export function presetToolbar(node, { button, el, label }) {
     }));
     if (current !== undefined) select.value = current;
   }
+  function setMode(value) {
+    if (!mode || mode.value === value) return;
+    mode.value = value;
+    try { mode.callback?.(value); } catch (error) { console.error("[Moss] project_mode callback", error); }
+    change();
+    sync();
+  }
   function sync() {
     const current = picker.value;
     const names = (picker.options?.values ?? []).filter(item => item !== NEW);
     if (current && current !== NEW && !names.includes(current)) names.push(current);
     rename.disabled = details.disabled = warm.disabled = current === NEW;
     describe.disabled = current === NEW;
-    warm.style.display = isSimple(node) ? "none" : "";
-    warm.textContent = current === NEW ? "先创建并保存角色" : "追加参考特征到当前预设";
+    const repaintNode = node.properties?.moss_region === "repaint";
+    warm.style.display = (isSimple(node) || repaintNode || current === NEW) ? "none" : "";
+    describe.style.display = repaintNode ? "none" : "";
+    create.style.display = repaintNode ? "none" : "";
+    modeRow.style.display = repaintNode ? "none" : "";
+    warm.textContent = "添加特征到当前预设";
+    const simple = isSimple(node);
+    modeSimple.classList.toggle("is-active", simple);
+    modeExperimental.classList.toggle("is-active", !simple);
+    modeSimple.setAttribute("aria-pressed", simple ? "true" : "false");
+    modeExperimental.setAttribute("aria-pressed", simple ? "false" : "true");
     fill(presetSelect, names, names.includes(current) ? current : undefined);
     if (current === NEW) {
       const option = el("option", "", `新建：${(newName.value || "未命名").trim()}`);
@@ -386,43 +410,6 @@ export function presetToolbar(node, { button, el, label }) {
     change();
   });
 
-  function choosePreset() {
-    api.fetchApi("/moss_character/preset_details")
-      .then(response => response.ok ? response.json() : Promise.reject(new Error("无法读取预设列表。")))
-      .then(data => {
-        const names = (data.options ?? []).filter(item => item !== NEW);
-        if (!names.length) { status.textContent = "预设目录里还没有文件。"; return; }
-        const dialog = el("dialog", "mcr-dialog");
-        const header = el("header");
-        header.append(el("strong", "", "角色库"), button("关闭", () => dialog.close()));
-        const filter = el("input");
-        filter.type = "search";
-        filter.placeholder = "搜索角色名";
-        const note = el("p", "", "点击封面使用角色。封面仅保存在当前浏览器。");
-        const list = el("div", "mcr-file-list mcr-gallery");
-        const render = () => {
-          const found = names.filter(item => item.toLowerCase().includes(filter.value.toLowerCase()));
-          list.replaceChildren(...found.map(item => galleryTile(item, () => {
-            dialog.close();
-            picker.value = item;
-            picker.callback?.(item);
-            change();
-            sync();
-          }, message => note.textContent = message)));
-          if (!found.length) list.append(el("p", "", "没有匹配的预设。"));
-        };
-        filter.addEventListener("input", render);
-        dialog.append(header, filter, note, list);
-        dialog.addEventListener("close", () => dialog.remove(), { once: true });
-        dialog.addEventListener("keydown", event => event.stopPropagation());
-        document.body.append(dialog);
-        dialog.showModal();
-        render();
-        filter.focus();
-      })
-      .catch(error => { status.textContent = error.message; });
-  }
-
   // The save action extracts reference features without running generation.
   function openCreate() {
     const dialog = el("dialog", "mcr-dialog");
@@ -440,8 +427,8 @@ export function presetToolbar(node, { button, el, label }) {
     const adapterRow = el("label", "mcr-field", "SnapRef 适配器");
     adapterRow.append(adapterPick);
     const notice = el("p", "", isSimple(node)
-      ? "将启用的参考图提取为一个「主体」。保存后，可以绘制主体权重和动作骨架。"
-      : "提取已启用参考图中的特征并保存预设。保存完成后，再绘制作用域并生图。");
+      ? "将启用的参考图提取为一个角色预设。保存后填写提示词即可生成角色。"
+      : "提取已启用参考图中的特征并保存预设。之后可在已有预设上添加新特征，再绘制作用域并生图。");
     const advanced = el("details");
     advanced.append(el("summary", "", "高级设置"), adapterRow);
     body.append(nameRow, advanced, notice);
@@ -509,7 +496,7 @@ export function presetToolbar(node, { button, el, label }) {
   async function queueWarmup(kind) {
     if (!warmup || submitting) return;
     const creating = kind === "generate";
-    if (!creating && !confirm("将参考图追加到「" + picker.value + "」并更新相同来源的权重。继续吗？")) return;
+    if (!creating && !confirm("将参考图的新特征添加到「" + picker.value + "」？已有特征会保留，相同来源的权重会更新。")) return;
     submitting = true;
     const selected = picker.value;
     const requestedName = newName.value;
@@ -752,6 +739,10 @@ export function presetToolbar(node, { button, el, label }) {
           body.append(el("p", "", "这个预设里没有特征数据。"));
         } else {
           body.append(el("p", "mcr-detail-line", `文件：${name}`));
+          if (preset.checkpoint_name)
+            body.append(el("p", "mcr-detail-line", `底模：${preset.checkpoint_name}`));
+          if (preset.adapter_name)
+            body.append(el("p", "mcr-detail-line", `适配器：${preset.adapter_name}`));
           body.append(el("p", "mcr-detail-line",
             `特征 ${preset.features.length} 组 · ${preset.tokens.toLocaleString()} tokens · ${(preset.kv_bytes / 1024 ** 2).toFixed(1)} MiB K/V`));
           for (const feature of preset.features) {
@@ -772,7 +763,6 @@ export function presetToolbar(node, { button, el, label }) {
   }
 
   first.append(el("span", "mcr-toolbar-label", "当前角色"), presetSelect);
-  const choose = button("角色库", choosePreset);
   const create = button("创建角色", () => { if (!submitting) openCreate(); }, "mcr-primary");
   const rename = button("重命名", renameRole);
   const details = button("详情", openDetails);
@@ -805,12 +795,12 @@ export function presetToolbar(node, { button, el, label }) {
       describe.disabled = picker.value === NEW;
     }
   }, "mcr-toolbar-wide");
-  const actions = el("div", "mcr-toolbar-row mcr-toolbar-four");
-  actions.append(choose, create, rename, details);
+  const actions = el("div", "mcr-toolbar-row mcr-toolbar-three");
+  actions.append(create, rename, details);
   deviceRow.append(deviceText, applyDevice);
   const settings = el("details", "mcr-advanced");
   settings.append(el("summary", "", "设备推荐与适配器"), deviceRow, adapterSelect);
-  area.append(first, actions, aspectModes((w,h) => {
+  area.append(modeRow, first, actions, aspectModes((w,h) => {
     setWidget("width", w);
     setWidget("height", h);
   }), warm, describe, status, settings);
@@ -862,7 +852,7 @@ app.registerExtension({
 
       const toolbarWidget = node.addDOMWidget("moss_preset_toolbar", "MossPresetToolbar", domEl("div", "mcr-panel"), {
         serialize: false,
-        getMinHeight: () => 258,
+        getMinHeight: () => 300,
       });
       if (toolbarWidget.element instanceof HTMLElement) {
         toolbarWidget.element.append(presetToolbar(node, { button: domButton, el: domEl, label: domLabel }).element);
@@ -877,15 +867,17 @@ app.registerExtension({
         featurePanel = presetControls(node, { button: domButton, el: domEl, label: domLabel, loadJson }).element;
         featureWidget.element.append(featurePanel);
       }
-      const simpleHelp = domEl("p", "", "简略模式使用一个主体。到「绘制作用域」画位置，再使用骨架确定动作。");
+        const simpleHelp = domEl("p", "", "简略模式只训练和生成角色。先在参考图节点添加同一角色的图片并绘制角色，再点「创建角色」保存；保存后填写提示词即可生成。");
       featureWidget.element?.append(simpleHelp);
       const mode = node.widgets.find(widget => widget.name === "project_mode");
       function renderMode() {
         const simple = isSimple(node);
-        if (featurePanel) featurePanel.style.display = simple ? "none" : "";
-        simpleHelp.hidden = !simple;
+        const repaintNode = node.properties?.moss_region === "repaint";
+        if (featurePanel) featurePanel.style.display = (simple || repaintNode) ? "none" : "";
+        simpleHelp.hidden = !simple || repaintNode;
         const refIndex = node.inputs?.findIndex(input => input.name === "reference") ?? -1;
         if (node.graph && refIndex >= 0) node.getInputNode(refIndex)?.__mossRenderCards?.();
+        node.__mossToolbarSync?.();
       }
       if (mode) {
         const callback = mode.callback;

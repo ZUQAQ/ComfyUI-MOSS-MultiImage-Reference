@@ -79,6 +79,9 @@ export class LayerEditor {
     this.paletteFor = opts.paletteFor || (() => '#ff0000');
     this.initialBox = opts.initialBox;
     this.fitViewportHeight = opts.fitViewportHeight;
+    this.fitViewport = opts.fitViewport;
+    this.layersPanel = opts.layersPanel;
+    this.statusPanel = opts.statusPanel;
     this.maskOnly = false;
     this.selected = 0;
     this.readOnly = false;
@@ -107,11 +110,16 @@ export class LayerEditor {
   async load() {
     this._buildDom();
     await this._loadSource();
+    if (this.destroyed) return;
     await this._loadLayers();
     if (this.destroyed) return;
     this._ready = true;
     this._bindEvents();
     this._renderAll();
+    if (this.fitViewport) {
+      this._resizeObserver = new ResizeObserver(() => this._applyView());
+      this._resizeObserver.observe(this.fitViewport);
+    }
   }
 
   _buildDom() {
@@ -124,11 +132,20 @@ export class LayerEditor {
 
     this._layerList = document.createElement('div');
     this._layerList.className = 'mcr-layer-list';
-    this.toolbar.appendChild(this._layerList);
+    (this.layersPanel || this.toolbar).appendChild(this._layerList);
+    if (this.layersPanel) {
+      const details = document.createElement('details');
+      details.className = 'mcr-subtract-details';
+      const title = document.createElement('summary');
+      title.textContent = '提取时扣除';
+      this._subtractContent = document.createElement('div');
+      details.append(title, this._subtractContent);
+      this.layersPanel.append(details);
+    }
 
     this._status = document.createElement('div');
     this._status.className = 'mcr-status';
-    this.toolbar.appendChild(this._status);
+    (this.statusPanel || this.toolbar).appendChild(this._status);
 
     this._status.setAttribute("role", "status");
     this.canvas.style.touchAction = "none";
@@ -253,6 +270,14 @@ export class LayerEditor {
     this.future.length = 0;
     this.history.push({name, raw: this._states.get(name).raw?.slice() || null});
     if (this.history.length > MAX_HISTORY) this.history.shift();
+    this._syncHistoryButtons();
+  }
+
+  _syncHistoryButtons() {
+    if (!this._historyButtons) return;
+    for (const [button, entries] of this._historyButtons) {
+      button.disabled = !entries.length || this.locked.has(entries.at(-1).name);
+    }
   }
 
   undo() { this._restoreHistory(this.history, this.future); }
@@ -283,11 +308,20 @@ export class LayerEditor {
     state.raw = raw;
     state.dirty = true;
     this.dirty = true;
+    this._syncHistoryButtons();
     this.render();
     this.commit();
   }
 
   _applyView() {
+    if (this.fitViewport) {
+      const {clientWidth, clientHeight} = this.fitViewport;
+      if (clientWidth && clientHeight && this._screen.h) {
+        const width = Math.min(clientWidth - 16, (clientHeight - 16) * this._screen.w / this._screen.h);
+        this.canvas.style.width = `${Math.max(1, width) * this.zoom}px`;
+      }
+      return;
+    }
     const width = this.zoom * 100 + "%";
     this.canvas.style.width = this.fitViewportHeight
       ? `min(${width}, ${this.fitViewportHeight * this._screen.w / this._screen.h * this.zoom}vh)`
@@ -365,13 +399,40 @@ export class LayerEditor {
       return b;
     };
 
-    this._controls.appendChild(mkBtn('撤销', () => this.undo()));
-    this._controls.appendChild(mkBtn('重做', () => this.redo()));
-    this._controls.appendChild(mkBtn(this.tool === 'paint' ? '画笔' : '橡皮', () => {
-      this.tool = this.tool === 'paint' ? 'erase' : 'paint';
-      this.renderToolbar();
-    }));
-    this._controls.appendChild(mkBtn('清除当前', () => this._clearCurrent()));
+    const group = label => {
+      if (!this.layersPanel) return this._controls;
+      const element = document.createElement('div');
+      element.className = 'mcr-tool-group';
+      element.setAttribute('role', 'group');
+      element.setAttribute('aria-label', label);
+      this._controls.append(element);
+      return element;
+    };
+    const brushControls = group('笔刷');
+    const historyControls = group('修改');
+    const viewControls = group('画布视图');
+    const undo = mkBtn('撤销', () => this.undo());
+    const redo = mkBtn('重做', () => this.redo());
+    historyControls.append(undo, redo);
+    if (this.layersPanel) {
+      const setTool = value => {
+        this.tool = value;
+        draw.setAttribute('aria-pressed', String(value === 'paint'));
+        erase.setAttribute('aria-pressed', String(value === 'erase'));
+      };
+      const draw = mkBtn('画笔', () => setTool('paint'));
+      const erase = mkBtn('橡皮', () => setTool('erase'));
+      setTool(this.tool);
+      brushControls.append(draw, erase);
+      this._historyButtons = [[undo, this.history], [redo, this.future]];
+      this._syncHistoryButtons();
+    } else {
+      brushControls.append(mkBtn(this.tool === 'paint' ? '画笔' : '橡皮', () => {
+        this.tool = this.tool === 'paint' ? 'erase' : 'paint';
+        this.renderToolbar();
+      }));
+    }
+    historyControls.append(mkBtn('清除当前', () => this._clearCurrent()));
 
 
     const sizeLabel = document.createElement('label');
@@ -382,13 +443,21 @@ export class LayerEditor {
     sizeInput.min = '1';
     sizeInput.max = '80';
     sizeInput.value = String(this.brushSize);
-    sizeInput.addEventListener('input', () => { this.brushSize = Number(sizeInput.value); });
+    const sizeValue = document.createElement('span');
+    sizeValue.textContent = `${this.brushSize} px`;
+    sizeInput.addEventListener('input', () => {
+      this.brushSize = Number(sizeInput.value);
+      sizeValue.textContent = `${this.brushSize} px`;
+    });
     sizeLabel.appendChild(sizeInput);
-    this._controls.appendChild(sizeLabel);
+    if (this.layersPanel) sizeLabel.append(sizeValue);
+    brushControls.append(sizeLabel);
 
     const zoomLabel = document.createElement('label');
     zoomLabel.textContent = '缩放 ';
     const zoomInput = document.createElement('input');
+    const zoomValue = document.createElement('span');
+    zoomValue.textContent = `${Math.round(this.zoom * 100)}%`;
     zoomInput.type = 'range';
     zoomInput.className = 'mcr-zoom';
     zoomInput.min = '1';
@@ -397,10 +466,12 @@ export class LayerEditor {
     zoomInput.value = String(this.zoom);
     zoomInput.addEventListener('input', () => {
       this.zoom = Number(zoomInput.value);
+      zoomValue.textContent = `${Math.round(this.zoom * 100)}%`;
       this._applyView();
     });
     zoomLabel.appendChild(zoomInput);
-    this._controls.appendChild(zoomLabel);
+    if (this.layersPanel) zoomLabel.append(zoomValue);
+    viewControls.append(zoomLabel);
 
     const previewLabel = document.createElement('label');
     const previewCb = document.createElement('input');
@@ -409,10 +480,17 @@ export class LayerEditor {
     previewCb.addEventListener('change', () => {
       this.previewExtract = previewCb.checked;
       this._renderCanvas();
+      if (this.layersPanel) this._showDrawingStatus();
     });
     previewLabel.appendChild(previewCb);
     previewLabel.appendChild(document.createTextNode('查看提取区域'));
-    this._controls.appendChild(previewLabel);
+    if (this.layersPanel) previewCb.setAttribute('aria-label', '查看提取区域');
+    viewControls.append(previewLabel);
+
+    if (this._subtractContent) {
+      this._subtractContent.replaceChildren();
+      this._subtractContent.parentElement.hidden = features.length < 2;
+    }
 
     features.forEach((f, i) => {
       const row = document.createElement('div');
@@ -428,13 +506,15 @@ export class LayerEditor {
 
       const nameBtn = document.createElement('button');
       nameBtn.type = 'button';
-      nameBtn.className = 'mcr-swatch';
-      nameBtn.style.background = this.paletteFor(i);
+      nameBtn.className = this.layersPanel ? 'mcr-layer-name' : 'mcr-swatch';
+      if (this.layersPanel) nameBtn.setAttribute('aria-pressed', String(i === this.selected));
+      else nameBtn.style.background = this.paletteFor(i);
       nameBtn.classList.toggle('is-active', i === this.selected);
       nameBtn.textContent = f.name;
       nameBtn.addEventListener('click', () => {
         this.selected = i;
         this._renderAll();
+        if (this.layersPanel) this._layerList.children[i]?.querySelector('.mcr-layer-name')?.focus();
       });
       row.appendChild(nameBtn);
 
@@ -443,6 +523,8 @@ export class LayerEditor {
       eye.className = 'mcr-eye';
       eye.textContent = this.hidden.has(f.name) ? '○' : '◉';
       eye.title = '显示或隐藏「' + f.name + '」';
+      eye.setAttribute('aria-label', eye.title);
+      eye.setAttribute('aria-pressed', String(!this.hidden.has(f.name)));
       eye.addEventListener('click', () => {
         if (this.hidden.has(f.name)) this.hidden.delete(f.name);
         else this.hidden.add(f.name);
@@ -454,6 +536,8 @@ export class LayerEditor {
       lock.type = 'button';
       lock.className = 'mcr-mini-btn';
       lock.textContent = this.locked.has(f.name) ? '已锁' : '锁定';
+      lock.setAttribute('aria-label', '锁定「' + f.name + '」');
+      lock.setAttribute('aria-pressed', String(this.locked.has(f.name)));
       lock.addEventListener('click', () => {
         if (this.locked.has(f.name)) this.locked.delete(f.name);
         else this.locked.add(f.name);
@@ -478,16 +562,22 @@ export class LayerEditor {
             this._renderCanvas();
           });
           lbl.appendChild(cb);
-          lbl.appendChild(document.createTextNode('提取时扣除 ' + other.name));
+          lbl.appendChild(document.createTextNode((this.layersPanel ? '' : '提取时扣除 ') + other.name));
           subWrap.appendChild(lbl);
         });
-        row.appendChild(subWrap);
+        if (this._subtractContent) this._subtractContent.append(subWrap);
+        else row.appendChild(subWrap);
       }
 
       this._layerList.appendChild(row);
     });
 
-    this._status.textContent = '蒙版随工作流保存';
+    this._showDrawingStatus();
+  }
+
+  _showDrawingStatus() {
+    this._status.textContent = this.layersPanel && this.previewExtract
+      ? '正在查看提取区域。取消勾选后继续绘制。' : '蒙版随工作流保存';
   }
 
   _clearCurrent() {
@@ -531,6 +621,7 @@ export class LayerEditor {
 
   destroy() {
     this.destroyed = true;
+    this._resizeObserver?.disconnect();
     this.abort.abort();
     this.commit();
   }

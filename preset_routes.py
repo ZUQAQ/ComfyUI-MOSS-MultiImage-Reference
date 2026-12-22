@@ -193,7 +193,7 @@ def register_preset_routes():
 
         from .project_mode import SUBJECT, subject_name
         from .reference_appearance import describe_sources
-        from .reference_cards import collect_card_sources, parse_cards
+        from .reference_cards import collect_card_sources, feature_categories, parse_cards
 
         def backfill(data):
             directory, adapters = _directories()
@@ -203,9 +203,12 @@ def register_preset_routes():
                 raise ValueError("预设超出配置目录。")
             features = {item["name"] for item in summarize_preset(path)["features"]}
             simple = data.get("subject_only") is True
-            sources = collect_card_sources(parse_cards(data["cards"]), subject_only=simple)
+            cards = parse_cards(data["cards"])
+            categories = feature_categories(cards)
+            sources = collect_card_sources(cards, subject_only=simple)
             if simple:
                 target = subject_name(features)
+                categories.setdefault(target, "角色")
                 sources = tuple(replace(source, name=target) for source in sources if source.name == SUBJECT)
             current = load_preset_prompts(directory, path.name)
             matching = [source for source in sources if source.name in features]
@@ -213,7 +216,9 @@ def register_preset_routes():
                 raise ValueError("请连接当前预设的原始参考图，并在参考图节点中选择文件。")
             pending = [source for source in matching if source.name not in current]
             if pending:
-                generated = describe_sources(pending, folder_paths.models_dir, adapters.parent)
+                generated = describe_sources(
+                    pending, folder_paths.models_dir, adapters.parent, categories=categories
+                )
                 added = fill_preset_prompts(directory, path.name, generated)
                 if not added:
                     raise ValueError("参考图中未识别到可靠的外观标签。")

@@ -1,0 +1,9 @@
+# Core Python dependencies used by the custom node.
+# ComfyUI already ships torch and most of these; listed for standalone installs.
+numpy
+Pillow
+safetensors
+scipy
+
+# Optional: used by the "从参考图补写外观" (WD14 appearance tags) feature.
+onnxruntime

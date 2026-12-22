@@ -421,7 +421,15 @@ function openScopeDialog(node, widget, onSaved) {
       presetHint.textContent = "当前预设 " + attachedPreset.replace(/\.safetensors$/, "") + " · " + names.join("、");
       const inactive = [...layers.items.keys()].filter(name => name !== POSE_GUARD && !available(name));
       if (inactive.length) presetHint.textContent += "。本次跳过 " + inactive.join("、") + "，这些图层会保留。";
-      if (!layers.items.size) layers.load(names[0], null);
+      const usable = [...layers.items.keys()].some(name => name === POSE_GUARD || available(name));
+      if (!usable) {
+        // Drop empty placeholder layers for other presets, then select a real feature.
+        for (const [name, layer] of [...layers.items]) {
+          if (name !== POSE_GUARD && !available(name) && !layers.hasPixels(layer)) layers.items.delete(name);
+        }
+        layers.add(names[0]);
+        renderPreview();
+      }
     } catch (error) {
       if (dialog.open) presetHint.textContent = error.message || "读取预设特征失败。";
     }
@@ -928,4 +936,3 @@ app.registerExtension({
     btn.serialize = false;
   },
 });
-

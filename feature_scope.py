@@ -27,7 +27,8 @@ _ASPECT_TOLERANCE = 0.01
 
 
 class ScopeSelection(dict):
-    def __init__(self, masks, layout=None, denoise=0.55, layer_weights=None, claimed=(), only_drawn=False, pose_protected=None):
+    def __init__(self, masks, layout=None, denoise=0.55, layer_weights=None, claimed=(), only_drawn=False,
+                 pose_protected=None, layer_noise=None):
         super().__init__(masks)
         self.layout = layout
         self.denoise = denoise
@@ -35,6 +36,7 @@ class ScopeSelection(dict):
         self.claimed = frozenset(claimed)
         self.only_drawn = only_drawn
         self.pose_protected = pose_protected
+        self.layer_noise = dict(layer_noise) if layer_noise else None
         self.subject = None
 
 
@@ -46,8 +48,12 @@ def select_subject_scope(scope, original):
     for name in dict.fromkeys((SUBJECT, original)):
         if name in scope:
             weights = scope.layer_weights or {}
+            noises = getattr(scope, "layer_noise", None)
+            if noises is not None:
+                noises = {SUBJECT: float(noises.get(name, 0.0))}
             return ScopeSelection({SUBJECT: scope[name]}, scope.layout, scope.denoise,
-                                  {SUBJECT: weights.get(name, 1.0)}, (SUBJECT,), True, scope.pose_protected)
+                                  {SUBJECT: weights.get(name, 1.0)}, (SUBJECT,), True, scope.pose_protected,
+                                  layer_noise=noises)
     return None
 
 
@@ -63,9 +69,13 @@ def compatible_scope(scope, sources):
     weights = getattr(scope, "layer_weights", None)
     if weights is not None:
         weights = {name: weights[original] for original, name in matched.items() if original in weights}
+    noises = getattr(scope, "layer_noise", None)
+    if noises is not None:
+        noises = {name: noises[original] for original, name in matched.items() if original in noises}
     return ScopeSelection({name: scope[original] for original, name in matched.items()},
                           getattr(scope, "layout", None), getattr(scope, "denoise", 0.55), weights, claimed.values(),
-                          getattr(scope, "only_drawn", False), getattr(scope, "pose_protected", None)), skipped
+                          getattr(scope, "only_drawn", False), getattr(scope, "pose_protected", None),
+                          layer_noise=noises), skipped
 
 
 def _read_protection(guard, width, height):
@@ -197,6 +207,7 @@ class MossFeatureScope(io.ComfyNode):
             raise ValueError("羽化需要在 0 到 32 像素之间。")
         only_drawn = unpainted_mode == ONLY_DRAWN
         layer_weights = None
+        layer_noise = None
         claimed = set()
         if scope_layers:
             try:
@@ -207,6 +218,7 @@ class MossFeatureScope(io.ComfyNode):
                 raise ValueError("最多保存 8 个作用域图层。")
             masks = {}
             layer_weights = {} if any(isinstance(row, dict) and ("strength" in row or "enabled" in row) for row in entries) else None
+            layer_noise = {}
             seen = set()
             for row in entries:
                 if not isinstance(row, dict):
@@ -220,15 +232,21 @@ class MossFeatureScope(io.ComfyNode):
                 seen.add(name)
                 enabled = row.get("enabled", True)
                 gain = row.get("strength", 1.0)
+                noise = row.get("noise", 0.0)
                 if (not isinstance(enabled, bool) or not isinstance(gain, (int, float)) or isinstance(gain, bool)
                         or not math.isfinite(gain) or not 0 <= gain <= 2):
                     raise ValueError(f"「{name}」的参与状态或强度无效（允许 0–2）。")
+                if (not isinstance(noise, (int, float)) or isinstance(noise, bool)
+                        or not math.isfinite(noise) or not 0 <= noise <= 1):
+                    raise ValueError(f"「{name}」的噪声无效（允许 0–1）。")
                 if png or not enabled or gain == 0:
                     claimed.add(name)
                 if png and enabled and gain > 0:
                     masks[name] = _decode_scope_png(png, canvas_width, canvas_height, feather)
                     if layer_weights is not None:
                         layer_weights[name] = float(gain)
+                    if layer_noise is not None:
+                        layer_noise[name] = float(noise)
         elif scope_png or not subject_scope:
             masks = {feature.strip(): _decode_scope_png(scope_png, canvas_width, canvas_height, feather)}
         else:
@@ -256,7 +274,8 @@ class MossFeatureScope(io.ComfyNode):
             raise ValueError("局部重绘强度需要在 0.1 到 1 之间。")
         if only_drawn and layer_weights is None:
             layer_weights = dict.fromkeys(masks, 1.0)
-        result = ScopeSelection(masks, layout, layout_denoise, layer_weights, claimed, only_drawn, protected)
+        result = ScopeSelection(masks, layout, layout_denoise, layer_weights, claimed, only_drawn, protected,
+                                layer_noise=layer_noise)
         if subject_scope:
             try:
                 row = json.loads(subject_scope)

@@ -1,6 +1,7 @@
 import { api } from "../../scripts/api.js";
 import { studioLayout } from "./studio_layout.js";
 import { recognizeFeatures } from "./recognize.js";
+import { KNOWN_FEATURES, normalizeClass } from "./feature_classes.js";
 
 const models = {auto:"自动推荐", clothes:"衣服解析 · SegFormer", rules:"规则识别", face:"面部解析", birefnet:"前景抠图 · BiRefNet", sam2:"SAM2 精修"};
 const active = card => card.features.filter(f => f.weight > 0 && f.mode !== "whole").map(f => f.name);
@@ -24,11 +25,15 @@ export async function processCard(card, options = {}) {
     const names = active(card);
     const order = card.features.map(f => f.name);
     if (order.some(n => !n) || new Set(order).size !== order.length) throw Error("请检查空白或重复特征名");
+    const classes = Object.fromEntries(card.features
+        .map(feature => [feature.name, normalizeClass(feature.category)])
+        .filter(([, category]) => category));
     const used = Object.create(null);
     const result = await recognizeFeatures(names, async (features, retry) => {
         const response = await api.fetchApi("/moss_character/recognize", {
             method: "POST", headers: {"Content-Type":"application/json"},
             body: JSON.stringify({ file:card.file, order, features, paint:card.paint, layers:card.layers, independent:true,
+                classes,
                 backend:card.part_model || (card.quality === "model" ? "auto" : "rules"),
                 quality:retry ? "fine" : card.quality === "model" ? "standard" : card.quality,
                 resolution:card.resolution || 0, retry, fallback:options.fallback !== false })
@@ -56,14 +61,16 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
     let current = [...selected][0] || all()[0], busy = false, paused = false, stop = false, resume;
     let editing = false, version = 0, editor;
     const settings = dialog.querySelector(".mws-settings");
-    const tools = el("div", "", "mcr-mask-toolbar");
-    ui.stage.before(tools);
     const say = message => { ui.status.title = ui.status.textContent = message; };
     const setProgress = n => {
         ui.progress.setAttribute("aria-valuenow", Math.round(n));
         ui.progressBar.style.width = n + "%";
     };
-    const visible = () => all().filter(c => ui.filter.value === "all" || cardStatus(c) === ui.filter.value);
+    const visible = () => all().filter(c => {
+        const group = ui.group.value;
+        const inGroup = group === "all" || String(c.group || "") === group;
+        return inGroup && (ui.filter.value === "all" || cardStatus(c) === ui.filter.value);
+    });
     const updateCount = () => {
         ui.count.textContent = "已选 " + selected.size + " / " + cards.size;
         ui.start.disabled = busy || !selected.size;
@@ -71,7 +78,7 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
     const setBusy = value => {
         busy = value;
         settings.inert = ui.gallery.inert = busy;
-        for (const key of ["edit","filter","all","invert","importFiles","folder","done"]) ui[key].disabled = busy;
+        for (const key of ["edit","filter","group","selectGroup","all","invert","importFiles","folder","done"]) ui[key].disabled = busy;
         ui.pause.disabled = ui.stop.disabled = !busy;
         ui.pause.textContent = "暂停";
         updateCount();
@@ -83,7 +90,7 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
             const tile = el("div", "", "mws-tile");
             tile.tabIndex = 0;
             tile.onkeydown = e => {
-                if (e.target === tile && e.key === "Enter") select(card);
+                if (e.target === tile && e.key === "Enter") select(card, editing);
             };
             tile.classList.toggle("is-current", current === card);
             const img = el("img");
@@ -98,10 +105,10 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
             box.onchange = () => { box.checked ? selected.add(card) : selected.delete(card); updateCount(); };
             const state = cardStatus(card);
             const label = !card.enabled ? "已停用" : {done:"已完成", check:"待检查", todo:"待处理"}[state];
-            const caption = el("small", (card.slot+1)+" · "+label);
+            const caption = el("small", (card.slot+1)+" · "+label+(card.group ? " · "+card.group : ""));
             caption.dataset.state = state;
             tile.append(img,box,caption);
-            tile.onclick = () => { if (card !== current) select(card); };
+            tile.onclick = () => { if (card !== current) select(card, editing); };
             tile.ondblclick = () => { if (card.file && card.features.length) select(card,true); };
             ui.gallery.append(tile);
         }
@@ -143,8 +150,13 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
         ui.title.title = ui.title.textContent = card ? (card.slot+1)+" · "+(card.file || "无图片") : "预览";
         ui.edit.disabled = busy || !card?.file || !card.features.length;
         ui.edit.textContent = editing ? "完成编辑" : "编辑遮罩";
-        ui.view.disabled = editing;
-        tools.replaceChildren();
+        ui.edit.classList.toggle("mws-btn-primary", editing);
+        dialog.classList.toggle("is-editing", editing);
+        ui.view.hidden = editing;
+        ui.drawingTools.hidden = ui.drawingPanel.hidden = !editing;
+        ui.drawingTools.replaceChildren();
+        ui.drawingLayers.replaceChildren();
+        ui.drawingStatus.replaceChildren();
         ui.stage.replaceChildren();
         ui.stage.classList.toggle("editing", editing);
         results();
@@ -157,21 +169,28 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
         }
         const canvas = el("canvas");
         const toolbar = el("div","","mcr-mask-toolbar");
-        const instance = new MaskEditor(card,canvas,toolbar,() => {
+        const isEditing = editing;
+        const instance = new MaskEditor(card, canvas, isEditing ? ui.drawingTools : toolbar, () => {
             sync(); gallery(); results();
-        });
-        instance.readOnly = !editing;
-        instance.maskOnly = !editing && ui.view.value === "mask";
-        await instance.load();
-        if (token !== version) { instance.destroy(); return; }
-        if (editing) { editor = instance; tools.append(toolbar); }
-        else canvas.style.pointerEvents = "none";
+        }, isEditing ? {layersPanel: ui.drawingLayers, statusPanel: ui.drawingStatus, fitViewport: ui.stage} : undefined);
+        instance.readOnly = !isEditing;
+        instance.maskOnly = !isEditing && ui.view.value === "mask";
         ui.stage.append(canvas);
+        if (isEditing) editor = instance;
+        else canvas.style.pointerEvents = "none";
+        try { await instance.load(); }
+        catch (error) {
+            instance.destroy();
+            if (token !== version) return;
+            ui.stage.replaceChildren(el("span", error.message));
+            throw error;
+        }
+        if (token !== version) { instance.destroy(); return; }
     }
     function select(card, edit=false) {
         flush();
         current = card;
-        editing = edit;
+        editing = Boolean(edit && card?.file && card.features.length);
         gallery();
         preview().catch(err => say(err.message));
     }
@@ -182,19 +201,21 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
         const box = el("input"); box.type="checkbox"; box.checked = checked;
         box.onchange = () => { ui.applyFeatures.checked = true; };
         choices.set(name,box);
-        label.append(box,el("span",name)); ui.features.append(label);
+        label.append(box,el("span",name));
+        ui.features.append(label);
     }
     const defaults = current ? active(current) : ["脸","头发","服装"];
-    for (const name of ["脸","头发","服装","角色","眼睛","嘴唇","眉毛","鼻子","配饰","帽子","鞋",...all().flatMap(c=>c.features.map(f=>f.name))])
-        addChoice(name, defaults.includes(name));
-    const custom = el("input","","mws-select"); custom.placeholder="自定义特征";
-    const plus = el("button","添加","mws-btn");
-    plus.onclick = () => {
-        const name = custom.value.trim();
-        if (name) { addChoice(name,true); choices.get(name).checked=true; ui.applyFeatures.checked=true; custom.value=""; }
+    for (const name of KNOWN_FEATURES) addChoice(name, defaults.includes(name));
+    const syncMode = () => {
+        const byGroup = ui.byGroup.checked;
+        ui.features.hidden = byGroup;
+        ui.applyFeatures.closest(".mws-check").hidden = byGroup;
+        ui.hint.textContent = byGroup
+            ? "按组处理：每张图使用自己已设置的特征与类别。选好分组后点「全选本组」（或只勾选单张）再点「开始处理」。"
+            : "统一特征模式：勾选要识别的特征，其他特征权重会置零；只填空白，保留已有遮罩。每张最多 8 项。";
     };
-    const customRow = el("div","","mws-row"); customRow.append(custom,plus);
-    ui.features.after(customRow);
+    ui.byGroup.onchange = syncMode;
+    syncMode();
     for (const [key,label] of Object.entries(models)) ui.model.add(new Option(label,key));
     ui.model.value = Object.hasOwn(models,current?.part_model) ? current.part_model : "auto";
     ui.quality.value = ["fast","standard","fine"].includes(current?.quality) ? current.quality : "standard";
@@ -208,6 +229,20 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
         }
     }).catch(()=>say("无法读取模型列表，可用规则识别"));
     ui.filter.onchange = () => { selected.clear(); for(const c of visible()) if(c.enabled && c.file) selected.add(c); select([...selected][0]); };
+    function refreshGroups() {
+        const currentGroup = ui.group.value || "all";
+        const names = [...new Set(all().map(card => String(card.group || "")).filter(Boolean))].sort();
+        ui.group.replaceChildren(new Option("全部分组", "all"), ...names.map(name => new Option("分组：" + name, name)));
+        ui.group.value = names.includes(currentGroup) ? currentGroup : "all";
+    }
+    refreshGroups();
+    ui.group.onchange = () => { selected.clear(); for(const c of visible()) if(c.enabled && c.file) selected.add(c); select([...selected][0]); };
+    ui.selectGroup.onclick = () => {
+        selected.clear();
+        for (const c of visible()) if (c.enabled && c.file) selected.add(c);
+        gallery();
+        select([...selected][0] || current);
+    };
     for (const action of ["all","invert"]) ui[action].onclick = () => {
         for (const c of visible()) if (c.enabled && c.file) {
             if (action === "invert" && selected.has(c)) selected.delete(c); else selected.add(c);
@@ -252,8 +287,9 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
     ui.start.onclick = async () => {
         const queue = all().filter(c=>selected.has(c));
         if (!queue.length || busy) return;
+        const byGroup = ui.byGroup.checked;
         const chosen = [...choices].filter(([,box])=>box.checked).map(([name])=>name);
-        if (ui.applyFeatures.checked && (!chosen.length || queue.some(c=>new Set([...c.features.map(f=>f.name),...chosen]).size>8))) {
+        if (!byGroup && ui.applyFeatures.checked && (!chosen.length || queue.some(c=>new Set([...c.features.map(f=>f.name),...chosen]).size>8))) {
             say("请选择特征，每张图含保留的原图层最多 8 项"); return;
         }
         flush(); editing=false;
@@ -263,13 +299,16 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
             for (const card of queue) {
                 if (!await checkpoint()) break;
                 const before = active(card).join("\n");
-                if (ui.applyFeatures.checked) {
+                if (!byGroup && ui.applyFeatures.checked) {
                     for (const f of card.features) {
-                        if (chosen.includes(f.name)) f.weight ||= f.savedWeight || 1;
+                        if (chosen.includes(f.name)) {
+                            f.weight ||= f.savedWeight || 1;
+                        }
                         else if (f.weight) { f.savedWeight=f.weight; f.weight=0; }
                     }
-                    for (const name of chosen) if (!card.features.some(f=>f.name===name))
+                    for (const name of chosen) if (!card.features.some(f=>f.name===name)) {
                         card.features.push({name,weight:1,color:"",mode:"paint"});
+                    }
                 }
                 const unchanged = before===active(card).join("\n") && card.part_model===ui.model.value &&
                     card.quality===ui.quality.value && card.resolution===Number(ui.resolution.value);
@@ -307,6 +346,3 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
     document.body.append(dialog); dialog.showModal();
     setBusy(false); select(current);
 }
-
-
-

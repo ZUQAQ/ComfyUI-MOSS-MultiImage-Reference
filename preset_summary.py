@@ -97,4 +97,7 @@ def summarize_preset(path: str | Path) -> dict:
         "storage_bytes": storage_bytes,
         "sources": len(manifest_sources),
         "features": features,
+        "checkpoint_name": _compat.get("checkpoint_name", ""),
+        "adapter_name": _compat.get("adapter_name", ""),
+        "inference_dtype": _compat.get("inference_dtype", ""),
     }

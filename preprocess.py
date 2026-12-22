@@ -16,6 +16,7 @@ _inference = Lock()
 FACE = {"眼睛": (4, 5), "嘴唇": (11, 12), "眉毛": (6, 7), "鼻子": (2,),
         "脸": (1, 2, 4, 5, 6, 7, 10, 11, 12), "头发": (13,)}
 ALIASES = {"鞋子": "鞋", "面部": "脸", "发型": "头发", "衣服": "服装"}
+FEATURE_CLASSES = ("角色", "脸", "头发", "服装", "帽子", "眼睛", "嘴唇", "眉毛", "鼻子", "配饰", "鞋")
 
 
 def face_dir():
@@ -78,8 +79,9 @@ def decode(raw, size):
         return np.array(mask.convert("L"), copy=True)
 
 
-def merge(image, indices, order, requested, parts):
+def merge(image, indices, order, requested, parts, classes=None):
     _, (w, h, *box) = IM.fit_ref(image)
+    classes = classes or {}
     valid, errors = [], {}
     for name in requested:
         label = order.index(name) + 1
@@ -90,7 +92,8 @@ def merge(image, indices, order, requested, parts):
         if mask is not None and np.any(mask):
             mask = Image.fromarray(np.asarray(mask, dtype=np.uint8))
             mask = np.asarray(mask.resize(image.size, Image.Resampling.NEAREST)) > 0
-            if mask.mean() > .98 and name not in ("角色", "场景", "画风"):
+            category = classes.get(name) or ALIASES.get(name, name)
+            if mask.mean() > .98 and category not in ("角色", "场景", "画风"):
                 reason = "选区几乎覆盖整图"
             else:
                 added = mask & (indices == 0)
@@ -108,6 +111,27 @@ def merge(image, indices, order, requested, parts):
     return valid, errors
 
 
+def _parse_classes(data, order):
+    raw = data.get("classes")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict) or any(not isinstance(name, str) or not name.strip() for name in raw):
+        raise ValueError("特征类别映射格式不正确")
+    if not set(raw) <= set(order):
+        raise ValueError("特征类别映射包含未定义的特征")
+    result = {}
+    for name, value in raw.items():
+        if not isinstance(value, str):
+            raise ValueError(f"特征「{name}」的类别必须是文字")
+        category = ALIASES.get(value.strip(), value.strip())
+        if not category:
+            continue
+        if category not in FEATURE_CLASSES:
+            raise ValueError(f"未知的特征类别：{value}")
+        result[name] = category
+    return result
+
+
 def recognize(data):
     if not isinstance(data, dict):
         raise ValueError("请求格式不正确")
@@ -123,7 +147,8 @@ def recognize(data):
     limit = data.get("resolution", 0)
     if quality not in ("fast", "standard", "fine") or limit not in (0, 512, 768, 1024, 1536):
         raise ValueError("识别精度或分辨率无效")
-    keys = [ALIASES.get(n, n) for n in names]
+    classes = _parse_classes(data, order)
+    keys = [classes.get(n) or ALIASES.get(n, n) for n in names]
     backend = choose(data.get("backend"), keys, retry, data.get("fallback") is True)
     path = _input_path(str(data.get("file", "")))
     with _inference, Image.open(path) as src:
@@ -144,7 +169,7 @@ def recognize(data):
                 raw = layers.get(name)
                 current = (decode_layer(raw, image.height, image.width, MAX_PAINT_CHARS).astype(np.uint8)
                            if raw else np.zeros((image.height, image.width), dtype=np.uint8))
-                good, issues = merge(image, current, [name], [name], {name: parts.get(key)})
+                good, issues = merge(image, current, [name], [name], {name: parts.get(key)}, classes)
                 if good:
                     layers[name] = encode_layer(current != 0)
                     valid.extend(good)
@@ -152,7 +177,7 @@ def recognize(data):
             return dict(valid=valid, errors=errors, layers=layers, backend=backend, quality=quality)
         indices = decode(data.get("paint"), image.size)
         parts = _predict_at_resolution(image, keys, backend, quality, limit)
-        valid, errors = merge(image, indices, order, names, {n: parts.get(k) for n, k in zip(names, keys)})
+        valid, errors = merge(image, indices, order, names, {n: parts.get(k) for n, k in zip(names, keys)}, classes)
         result = dict(valid=valid, errors=errors, backend=backend, quality=quality)
         if valid:
             buf = io.BytesIO()
