@@ -14,6 +14,10 @@
 2. 从 [Comfy-Org/MOSS-Image](https://huggingface.co/Comfy-Org/MOSS-Image) 选择权重。示例使用 `moss_image_sft_int8_convrot.safetensors`、`flux2-vae_small.safetensors` 和 `qwen3.5_9b_w4a8_gptq.safetensors`，分别放到 `models/diffusion_models/`、`models/vae/`、`models/text_encoders/`。已经装好时可直接选择现有文件。
 3. 从 [SnapRef Moss PRE1](https://huggingface.co/0ppxnhximxr/SnapRef-Moss-PRE1) 下载 `snapref_moss_v1_pre1.safetensors` 或发布的 FP8 版本，放到 `models/snapref_moss/`。该目录需要时自行新建。项目已包含所用的 SnapRef 运行时代码。
 
+必需和可选模型的直接下载链接、文件大小、许可证与一键下载命令见 [MODELS.md](MODELS.md)。模型在 ComfyUI 中的目标位置如下：
+
+![模型目录树](assets/models-tree.png)
+
 ## 主要节点
 
 - **MOSS 参考图**（`MossReferenceCards`）：上传参考图、图片分组、给每张图勾选或自定义特征、设置特征类别、画遮罩（可分层隐藏、可撤回）、一键自动识别（规则三档 / 衣服解析 / 前景抠图 / SAM2）。两个输出：「参考图数据」接生图节点的「图片」输入，「预览」可直接接 Preview Image。
@@ -123,6 +127,7 @@ node --test custom_nodes/ComfyUI-MossCharacterPreset/tests/*.test.mjs
 ```text
 ComfyUI-MossCharacterPreset/
 ├── __init__.py              # 节点注册与路由注册
+├── MODELS.md                # 模型下载链接、命令与目录树
 ├── unified_node.py          # 生图、预设预热与预设管理
 ├── repaint_studio.py        # 手绘局部重绘工作台后端
 ├── reference_cards.py       # 参考图数据、分组与特征解析
@@ -133,6 +138,8 @@ ComfyUI-MossCharacterPreset/
 ├── workflows/
 │   ├── moss-unified.json    # 推荐：生图 + 重绘统一工作流
 │   └── legacy/              # 旧版独立模板
+├── assets/models-tree.png   # 模型放置目录树（由 scripts/make_model_tree.py 生成）
+├── scripts/make_model_tree.py
 ├── tests/                   # Python unittest 与 Node 前端测试
 └── _snapref/                # SnapRef Moss 运行时（Apache-2.0）
 ```

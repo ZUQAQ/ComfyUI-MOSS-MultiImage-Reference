@@ -3,7 +3,7 @@
 ## 安装
 
 1. 下载本仓库或 Release 压缩包，解压到 `ComfyUI/custom_nodes/ComfyUI-MOSS-MultiImage-Reference/`，确认 `__init__.py` 位于该目录下。如果已经用其他目录名安装同一个插件，请只保留一份，然后重启 ComfyUI。
-2. 准备 [MOSS-Image](https://huggingface.co/Comfy-Org/MOSS-Image) 的 UNET、文本编码器与 VAE，以及 [SnapRef Moss PRE1](https://huggingface.co/0ppxnhximxr/SnapRef-Moss-PRE1) 适配器。目录和文件名见 [README](README.md#安装)。
+2. 按 [MODELS.md](MODELS.md) 下载 [MOSS-Image](https://huggingface.co/Comfy-Org/MOSS-Image) 的 UNET、文本编码器与 VAE，以及 [SnapRef Moss PRE1](https://huggingface.co/0ppxnhximxr/SnapRef-Moss-PRE1) 适配器。目录和文件名见 [模型目录树](assets/models-tree.png) 与 [README](README.md#安装)。
 3. 建议同时执行 `pip install -r requirements.txt`（或让 ComfyUI Manager 处理）；缺少可选识别模型时，请把 [MOSS 提示] 节点里的对应权重放到 `models/moss_parts/`。
 
 ## 第一个角色

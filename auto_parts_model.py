@@ -20,9 +20,6 @@ from .auto_parts import PART_NAMES, _clean
 
 MODEL_DIR_ENV = "MOSS_PARTS_MODEL_DIR"
 MODEL_REPO_ID = "mattmdjaga/segformer_b2_clothes"
-ATR_DIRS = (
-    r"E:\Comfy-Desktop\ComfyUI-Shared\models\moss_parts\segformer_b2_clothes",
-)
 
 # ATR label ids: 1 hat, 2 hair, 3 sunglasses, 4 upper-clothes, 5 skirt, 6 pants,
 # 7 dress, 8 belt, 9-10 shoes, 11 face, 16 bag, 17 scarf.
@@ -40,10 +37,15 @@ EXTRA_LABELS = {
 def model_dir() -> str | None:
     """Return the weights directory when it looks complete."""
     candidates = [os.environ.get(MODEL_DIR_ENV, "")]
-    candidates.extend(ATR_DIRS)
     try:
         import folder_paths  # type: ignore
 
+        try:
+            roots = folder_paths.get_folder_paths("moss_parts")
+        except KeyError:
+            roots = []
+        for root in roots:
+            candidates.append(os.path.join(root, "segformer_b2_clothes"))
         models_root = folder_paths.models_dir
         candidates.append(os.path.join(models_root, "moss_parts", "segformer_b2_clothes"))
     except Exception:  # pragma: no cover - outside ComfyUI
