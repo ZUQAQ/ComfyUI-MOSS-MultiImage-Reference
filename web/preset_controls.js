@@ -664,10 +664,10 @@ export function presetToolbar(node, { button, el, label }) {
   });
 
   function hasPresetManagerInGraph() {
-    if (hasPresetConfigConnected()) return true;
+    if (isInputConnected(node, "preset_config", "MossPresetManager")) return true;
     try {
       const nodes = node?.graph?._nodes || [];
-      return nodes.some(n => n?.comfyClass === "MossPresetManager");
+      return nodes.some(n => n?.comfyClass === "MossPresetManager" || n?.type === "MossPresetManager");
     } catch {
       return false;
     }
