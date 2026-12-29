@@ -602,7 +602,13 @@ export function presetToolbar(node, { button, el, label }) {
     details.style.display = presetManaged ? "none" : "";
     warm.style.display = (simple || repaintNode || current === NEW || presetManaged) ? "none" : "";
     describe.style.display = (repaintNode || presetManaged) ? "none" : "";
-    create.style.display = repaintNode ? "none" : "";
+    const refSlotIdx = node.inputs?.findIndex(input => input.name === "reference") ?? -1;
+    let hasRefCards = Boolean(safeGetInputNode(refSlotIdx));
+    if (!hasRefCards && node?.graph?._nodes) {
+      try { hasRefCards = node.graph._nodes.some(n => n?.comfyClass === "MossReferenceCards"); } catch { hasRefCards = false; }
+    }
+    create.style.display = (repaintNode || hasRefCards) ? "none" : "";
+    actions.style.display = (presetManaged && (repaintNode || hasRefCards)) ? "none" : "";
     modeRow.style.display = repaintNode ? "none" : "";
     warm.textContent = "添加特征到当前预设";
     modeSimple.classList.toggle("is-active", simple);
@@ -1189,6 +1195,7 @@ export function presetToolbar(node, { button, el, label }) {
     setWidget("height", h);
   }), warm, describe, status, settings);
   node.__mossToolbarSync = sync;
+  node.__mossOpenCreate = () => { if (!submitting) openCreate(); };
   loadDevice();
   sync();
   return { element: area, sync };

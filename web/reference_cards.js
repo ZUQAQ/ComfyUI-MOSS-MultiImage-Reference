@@ -233,7 +233,31 @@ function createCardsWidget(node, root) {
     studio.onclick = () => {
         if (!busy) openStudio({cards, imageUrl, MaskEditor, palette:paletteFor, addFiles, sync, render, note:showUncovered});
     };
-    root.append(toolbar, studio);
+    const createChar = createNode("button", "mcr-mini-btn mcr-primary mws-open", "创建角色");
+    createChar.type = "button";
+    createChar.title = "提取当前参考图特征并保存到特征库（自动建立同名分组，特征按「组名+特征名」命名）";
+    createChar.onclick = () => {
+        if (busy) return;
+        let target = null;
+        if (node?.graph) {
+            try {
+                const outs = node.getOutputNodes?.(0) || [];
+                target = outs.find(item => item?.comfyClass === "MossCharacterPresetImage" && typeof item.__mossOpenCreate === "function") || null;
+            } catch { target = null; }
+            if (!target) {
+                try {
+                    target = (node.graph._nodes || []).find(item => item?.comfyClass === "MossCharacterPresetImage" && typeof item.__mossOpenCreate === "function") || null;
+                } catch { target = null; }
+            }
+        }
+        if (!target) {
+            report("请先将「MOSS 参考图」连接到「MOSS 角色预设生图」节点后再创建角色。");
+            return;
+        }
+        sync();
+        target.__mossOpenCreate();
+    };
+    root.append(toolbar, studio, createChar);
 
     const drop = createNode("div", "mcr-drop");
     drop.textContent = "拖拽图片到这里，可一次添加多张";
@@ -325,10 +349,10 @@ function createCardsWidget(node, root) {
     async function locked(task) {
         if (busy) return;
         busy = true;
-        list.inert = studio.disabled = batch.disabled = upload.disabled = true;
+        list.inert = studio.disabled = createChar.disabled = batch.disabled = upload.disabled = true;
         try { await task(); }
         catch (error) { report(error.message); }
-        finally { busy = list.inert = studio.disabled = batch.disabled = upload.disabled = false; }
+        finally { busy = list.inert = studio.disabled = createChar.disabled = batch.disabled = upload.disabled = false; }
     }
     async function addFiles(files, notify = report) {
         const list = [...files].filter((file) => file.type.startsWith("image/"));
