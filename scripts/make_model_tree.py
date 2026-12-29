@@ -121,47 +121,49 @@ TREE = (
                 (
                     "moss_parts/",
                     "dir",
-                    "",
+                    "v2.0.0 全能识别与精修模型（按需安装）",
                     (
                         (
-                            "segformer_b2_clothes/",
+                            "grounding_dino_base/",
                             "dir",
-                            "",
+                            "v2 推荐 · 开放词汇精准检测",
                             (
-                                ("config.json", "optional", "", ()),
-                                ("preprocessor_config.json", "optional", "", ()),
-                                ("model.safetensors", "optional", "可选 · 104 MB（服装解析）", ()),
+                                ("config.json / tokenizer / preprocessor_config.json", "optional", "", ()),
+                                ("model.safetensors", "optional", "可选 · 894 MB（GroundingDINO-base）", ()),
                             ),
                         ),
                         (
-                            "birefnet_lite/",
+                            "florence2_large/",
                             "dir",
-                            "",
+                            "v2 推荐 · 微软全能视觉定位",
                             (
-                                ("config.json", "optional", "", ()),
-                                ("birefnet.py", "optional", "", ()),
-                                ("model.safetensors", "optional", "可选 · 169 MB（前景抠图）", ()),
+                                ("config.json / *.py / tokenizer / preprocessor_config.json", "optional", "", ()),
+                                ("model.safetensors", "optional", "可选 · 1.54 GB（Florence-2-large）", ()),
                             ),
                         ),
                         (
-                            "sam2.1_tiny/",
+                            "sam2.1_base_plus/",
                             "dir",
-                            "",
+                            "v2 推荐 · 像素精修 & 点选抠图（兼容 sam2.1_tiny）",
                             (
-                                ("config.json", "optional", "", ()),
-                                ("preprocessor_config.json", "optional", "", ()),
-                                ("model.safetensors", "optional", "可选 · 149 MB（框选精修）", ()),
+                                ("config.json / preprocessor_config.json / processor_config.json", "optional", "", ()),
+                                ("model.safetensors", "optional", "可选 · 324 MB（SAM2.1 Base+）", ()),
                             ),
                         ),
                         (
                             "face_parsing/",
                             "dir",
-                            "",
+                            "v2 混合识别 · 五官像素核验（防背面误判脸）",
                             (
-                                ("config.json", "optional", "", ()),
-                                ("preprocessor_config.json", "optional", "", ()),
-                                ("model.safetensors", "optional", "可选 · 323 MB（面部解析）", ()),
+                                ("config.json / preprocessor_config.json", "optional", "", ()),
+                                ("model.safetensors", "optional", "可选 · 323 MB（面部五官解析）", ()),
                             ),
+                        ),
+                        (
+                            "segformer_b2_clothes/  &  birefnet_lite/",
+                            "dir",
+                            "可选兼容 · 服装解析 / 前景抠图（离线兜底）",
+                            (),
                         ),
                     ),
                 ),
@@ -177,7 +179,7 @@ TREE = (
                 (
                     "moss_character_presets/",
                     "generated",
-                    "运行时生成，无需下载",
+                    "运行时自动生成（characters/ 独立特征 · presets/ 组合配置 · feature_groups.json）",
                     (),
                 ),
             ),
@@ -220,7 +222,7 @@ def main() -> None:
 
     d.text(
         (64, 42),
-        "MOSS 角色预设 · 模型目录树",
+        "MOSS 角色预设 v2.0.0 · 模型目录树",
         font=title,
         fill="#f8fafc",
         stroke_width=1,

@@ -1,6 +1,6 @@
 # 模型下载与目录位置
 
-MOSS 角色预设插件本身只包含节点源码、前端和运行时，不包含数十 GB 的模型权重。下面列出统一工作流 `workflows/moss-unified.json` 需要或可选使用的模型，全部来自官方 / 原作者 Hugging Face 仓库。
+MOSS 角色预设插件本身只包含节点源码、前端和运行时，不包含数十 GB 的模型权重。下面列出统一工作流 `workflows/moss-unified-v2.json`（及经典版 `workflows/moss-unified.json`）需要或可选使用的模型，全部来自官方 / 原作者 Hugging Face 仓库。
 
 ![模型目录树](assets/models-tree.png)
 
@@ -57,11 +57,14 @@ ComfyUI/models/
 
 | 功能 | 放置位置（相对 `ComfyUI/models/`） | 必须文件 | 来源仓库 | 大小 | 许可证 |
 | --- | --- | --- | --- | --- | --- |
+| **GroundingDINO-base（v2 推荐 · 开放词汇精准检测）** | `moss_parts/grounding_dino_base/` | `config.json`、`preprocessor_config.json`、tokenizer、`model.safetensors` | [IDEA-Research/grounding-dino-base](https://huggingface.co/IDEA-Research/grounding-dino-base) | 894 MB | Apache-2.0 |
+| **Florence-2-large（v2 推荐 · 全能视觉定位）** | `moss_parts/florence2_large/` | `config.json`、`*.py`、tokenizer、`preprocessor_config.json`、`model.safetensors` | [microsoft/Florence-2-large](https://huggingface.co/microsoft/Florence-2-large) | 1.54 GB | MIT |
+| **SAM2.1 Base+（v2 推荐 · 像素精修 / 点选抠图 / 小物体裁切精修）** | `moss_parts/sam2.1_base_plus/` | `config.json`、`preprocessor_config.json`、`processor_config.json`、`model.safetensors` | [facebook/sam2.1-hiera-base-plus](https://huggingface.co/facebook/sam2.1-hiera-base-plus) | 324 MB | Apache-2.0 |
+| SAM2.1 Tiny（轻量兼容版，未装 Base+ 时自动使用） | `moss_parts/sam2.1_tiny/` | `config.json`、`preprocessor_config.json`、`processor_config.json`、`model.safetensors` | [facebook/sam2.1-hiera-tiny](https://huggingface.co/facebook/sam2.1-hiera-tiny) | 149 MB | Apache-2.0 |
+| 面部解析（v2 混合识别五官核验，防止背面误判为脸） | `moss_parts/face_parsing/` | `config.json`、`preprocessor_config.json`、`model.safetensors` | [jonathandinu/face-parsing](https://huggingface.co/jonathandinu/face-parsing) | 323 MB | 仅限非商业研究 / 教育用途（见上游） |
 | 姿态 / 骨架控制 LoRA | `loras/`（也可放 `loras/MOSS/`） | `moss_image_sft_pose_control_lora.safetensors` | [thedeoxen/MOSS-Image-pose-control-lora](https://huggingface.co/thedeoxen/MOSS-Image-pose-control-lora) | 277 MB | Apache-2.0 |
-| 服装解析 SegFormer（衣服 / 头发 / 帽子 / 配饰 / 鞋） | `moss_parts/segformer_b2_clothes/` | `config.json`、`preprocessor_config.json`、`model.safetensors` | [mattmdjaga/segformer_b2_clothes](https://huggingface.co/mattmdjaga/segformer_b2_clothes) | 104 MB | other（见上游） |
-| 前景抠图 BiRefNet-lite（角色主体遮罩） | `moss_parts/birefnet_lite/` | `config.json`、`birefnet.py`、`BiRefNet_config.py`、`model.safetensors` 等 | [ZhengPeng7/BiRefNet_lite](https://huggingface.co/ZhengPeng7/BiRefNet_lite) | 169 MB | MIT |
-| SAM2 框选精修 | `moss_parts/sam2.1_tiny/` | `config.json`、`preprocessor_config.json`、`processor_config.json`、`model.safetensors` | [facebook/sam2.1-hiera-tiny](https://huggingface.co/facebook/sam2.1-hiera-tiny) | 149 MB | Apache-2.0 |
-| 面部解析（眼睛 / 嘴唇 / 眉毛 / 鼻子） | `moss_parts/face_parsing/` | `config.json`、`preprocessor_config.json`、`model.safetensors` | [jonathandinu/face-parsing](https://huggingface.co/jonathandinu/face-parsing) | 323 MB | 仅限非商业研究 / 教育用途（见上游） |
+| 服装解析 SegFormer（可选兼容兜底） | `moss_parts/segformer_b2_clothes/` | `config.json`、`preprocessor_config.json`、`model.safetensors` | [mattmdjaga/segformer_b2_clothes](https://huggingface.co/mattmdjaga/segformer_b2_clothes) | 104 MB | other（见上游） |
+| 前景抠图 BiRefNet-lite（可选兼容兜底） | `moss_parts/birefnet_lite/` | `config.json`、`birefnet.py`、`BiRefNet_config.py`、`model.safetensors` 等 | [ZhengPeng7/BiRefNet_lite](https://huggingface.co/ZhengPeng7/BiRefNet_lite) | 169 MB | MIT |
 | WD14 外观标签（「从参考图补写外观」） | `wd14_tagger/` | `wd-v1-4-moat-tagger-v2.onnx`、`wd-v1-4-moat-tagger-v2.csv` | [SmilingWolf/wd-v1-4-moat-tagger-v2](https://huggingface.co/SmilingWolf/wd-v1-4-moat-tagger-v2) | 311 MB | Apache-2.0 |
 
 ### 可选模型下载命令
@@ -69,20 +72,25 @@ ComfyUI/models/
 也可以按需单独下载：
 
 ```bash
+# v2 推荐：GroundingDINO-base（开放词汇精准检测）
+hf download IDEA-Research/grounding-dino-base --local-dir ComfyUI/models/moss_parts/grounding_dino_base --include "*.json" "*.safetensors" "*.txt"
+
+# v2 推荐：Florence-2-large（全能视觉定位）
+hf download microsoft/Florence-2-large --local-dir ComfyUI/models/moss_parts/florence2_large --include "*.json" "*.py" "*.safetensors" "*.txt"
+
+# v2 推荐：SAM2.1 Base+（像素精修 & 点选抠图）
+hf download facebook/sam2.1-hiera-base-plus --local-dir ComfyUI/models/moss_parts/sam2.1_base_plus --include "*.json" "*.safetensors"
+
 # 姿态 / 骨架控制 LoRA（统一工作流默认「未选择」，需要时在生成控制里选中它）
 hf download thedeoxen/MOSS-Image-pose-control-lora moss_image_sft_pose_control_lora.safetensors --local-dir ComfyUI/models/loras
 
-# SegFormer 服装解析
-hf download mattmdjaga/segformer_b2_clothes --local-dir ComfyUI/models/moss_parts/segformer_b2_clothes --include "*.json" "model.safetensors"
-
-# BiRefNet-lite 前景抠图
-hf download ZhengPeng7/BiRefNet_lite --local-dir ComfyUI/models/moss_parts/birefnet_lite --include "*.json" "*.py" "*.safetensors" "*.txt"
-
-# SAM2 框选精修
-hf download facebook/sam2.1-hiera-tiny --local-dir ComfyUI/models/moss_parts/sam2.1_tiny --include "*.json" "*.safetensors"
-
-# 面部解析（非商业研究 / 教育用途）
+# 面部解析（推荐：用于 v2 混合识别五官核验；非商业研究 / 教育用途）
 hf download jonathandinu/face-parsing --local-dir ComfyUI/models/moss_parts/face_parsing --include "config.json" "preprocessor_config.json" "model.safetensors"
+
+# 可选兼容：SegFormer 服装解析 / BiRefNet-lite / SAM2.1 Tiny
+hf download mattmdjaga/segformer_b2_clothes --local-dir ComfyUI/models/moss_parts/segformer_b2_clothes --include "*.json" "model.safetensors"
+hf download ZhengPeng7/BiRefNet_lite --local-dir ComfyUI/models/moss_parts/birefnet_lite --include "*.json" "*.py" "*.safetensors" "*.txt"
+hf download facebook/sam2.1-hiera-tiny --local-dir ComfyUI/models/moss_parts/sam2.1_tiny --include "*.json" "*.safetensors"
 ```
 
 WD14 需要把下载的 `model.onnx` 和 `selected_tags.csv` 改成插件读取的文件名：
@@ -110,15 +118,17 @@ ComfyUI/
     │   └── snapref_moss_v1_pre1.safetensors             # 必需
     ├── loras/
     │   └── moss_image_sft_pose_control_lora.safetensors # 可选
-    ├── moss_parts/                                      # 可选：部位识别
-    │   ├── segformer_b2_clothes/{config.json,preprocessor_config.json,model.safetensors}
-    │   ├── birefnet_lite/{config.json,birefnet.py,BiRefNet_config.py,model.safetensors,...}
-    │   ├── sam2.1_tiny/{config.json,preprocessor_config.json,processor_config.json,model.safetensors}
-    │   └── face_parsing/{config.json,preprocessor_config.json,model.safetensors}
+    ├── moss_parts/                                      # 可选：v2 全能识别与精修
+    │   ├── grounding_dino_base/{config.json,preprocessor_config.json,model.safetensors,...}  # v2 推荐
+    │   ├── florence2_large/{config.json,*.py,preprocessor_config.json,model.safetensors,...} # v2 推荐
+    │   ├── sam2.1_base_plus/{config.json,preprocessor_config.json,model.safetensors,...}     # v2 推荐（兼容 sam2.1_tiny）
+    │   ├── face_parsing/{config.json,preprocessor_config.json,model.safetensors}             # 推荐：五官核验
+    │   ├── segformer_b2_clothes/{...}                                                        # 可选兼容
+    │   └── birefnet_lite/{...}                                                               # 可选兼容
     ├── wd14_tagger/
     │   ├── wd-v1-4-moat-tagger-v2.onnx                  # 可选
     │   └── wd-v1-4-moat-tagger-v2.csv
-    └── moss_character_presets/                          # 运行时自动生成，无需下载
+    └── moss_character_presets/                          # 运行时自动生成（characters/ · presets/ · feature_groups.json）
 ```
 
 ## 可选运行依赖
