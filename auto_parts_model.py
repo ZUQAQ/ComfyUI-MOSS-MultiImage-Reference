@@ -41,11 +41,17 @@ def model_dir() -> str | None:
         import folder_paths  # type: ignore
 
         try:
-            roots = folder_paths.get_folder_paths("moss_parts")
+            roots = list(folder_paths.get_folder_paths("moss_parts"))
         except KeyError:
             roots = []
         for root in roots:
             candidates.append(os.path.join(root, "segformer_b2_clothes"))
+        for key in ("diffusion_models", "checkpoints", "loras"):
+            try:
+                for p in folder_paths.get_folder_paths(key):
+                    candidates.append(os.path.join(os.path.dirname(p), "moss_parts", "segformer_b2_clothes"))
+            except KeyError:
+                pass
         models_root = folder_paths.models_dir
         candidates.append(os.path.join(models_root, "moss_parts", "segformer_b2_clothes"))
     except Exception:  # pragma: no cover - outside ComfyUI

@@ -3,7 +3,28 @@ import { studioLayout } from "./studio_layout.js";
 import { recognizeFeatures } from "./recognize.js";
 import { KNOWN_FEATURES, normalizeClass } from "./feature_classes.js";
 
-const models = {auto:"自动推荐", clothes:"衣服解析 · SegFormer", rules:"规则识别", face:"面部解析", birefnet:"前景抠图 · BiRefNet", sam2:"SAM2 精修"};
+const models = {
+    auto: "自动（全能模型优先）",
+    grounding_dino: "GroundingDINO + SAM2.1（推荐 · 精准检测）",
+    florence2: "Florence-2 + SAM2.1（全能视觉定位）",
+};
+const VLM_STORAGE_KEY = "moss_vlm_mask_paint_enabled";
+
+export function getVlmPaintEnabled() {
+    try {
+        const saved = globalThis.localStorage?.getItem(VLM_STORAGE_KEY);
+        // Default ON (always-on toggle unless explicitly disabled by user)
+        return saved === null ? true : saved !== "false";
+    } catch {
+        return true;
+    }
+}
+
+export function setVlmPaintEnabled(enabled) {
+    try {
+        globalThis.localStorage?.setItem(VLM_STORAGE_KEY, enabled ? "true" : "false");
+    } catch { /* ignore storage restrictions */ }
+}
 const active = card => card.features.filter(f => f.weight > 0 && f.mode !== "whole").map(f => f.name);
 const success = value => value?.endsWith("成功");
 const el = (tag, text, css) => {
@@ -28,13 +49,19 @@ export async function processCard(card, options = {}) {
     const classes = Object.fromEntries(card.features
         .map(feature => [feature.name, normalizeClass(feature.category)])
         .filter(([, category]) => category));
+    const descriptions = Object.fromEntries(card.features
+        .map(feature => [feature.name, String(feature.description || "").trim()])
+        .filter(([, desc]) => desc));
     const used = Object.create(null);
+    const useVlm = options.use_vlm !== undefined ? Boolean(options.use_vlm) : getVlmPaintEnabled();
     const result = await recognizeFeatures(names, async (features, retry) => {
         const response = await api.fetchApi("/moss_character/recognize", {
             method: "POST", headers: {"Content-Type":"application/json"},
             body: JSON.stringify({ file:card.file, order, features, paint:card.paint, layers:card.layers, independent:true,
                 classes,
-                backend:card.part_model || (card.quality === "model" ? "auto" : "rules"),
+                descriptions,
+                use_vlm: useVlm,
+                backend: Object.hasOwn(models, card.part_model) ? card.part_model : "auto",
                 quality:retry ? "fine" : card.quality === "model" ? "standard" : card.quality,
                 resolution:card.resolution || 0, retry, fallback:options.fallback !== false })
         });
@@ -42,7 +69,9 @@ export async function processCard(card, options = {}) {
         if (!response.ok) throw Error(data.error || "识别请求失败 " + response.status);
         if (data.layers) { card.layers = data.layers; card.paint = ""; }
         else if (data.paint) card.paint = data.paint;
-        for (const name of features) used[name] = models[data.backend] || data.backend;
+        const baseLabel = models[data.backend] || data.backend;
+        const vlmTag = data.vlm_used ? " + VLM" : "";
+        for (const name of features) used[name] = baseLabel + vlmTag;
         return data;
     }, {...options, report(message, states) {
         card.states = states;
@@ -78,7 +107,9 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
     const setBusy = value => {
         busy = value;
         settings.inert = ui.gallery.inert = busy;
-        for (const key of ["edit","filter","group","selectGroup","all","invert","importFiles","folder","done"]) ui[key].disabled = busy;
+        for (const key of ["edit","clearCard","clearGroup","filter","group","selectGroup","all","invert","importFiles","folder","save","done"]) {
+            if (ui[key]) ui[key].disabled = busy;
+        }
         ui.pause.disabled = ui.stop.disabled = !busy;
         ui.pause.textContent = "暂停";
         updateCount();
@@ -140,7 +171,56 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
             ui.results.append(row);
         });
     }
-    function flush() {
+    function studioConfirm(titleText, messageText, confirmText = "确认清除") {
+        return new Promise(resolve => {
+            const box = el("dialog", "", "mcr-dialog");
+            box.onkeydown = e => e.stopPropagation();
+            box.append(
+                el("div", titleText, "mcr-dialog-title"),
+                el("p", messageText, "mws-hint"),
+            );
+            const actions = el("div", "", "mcr-dialog-actions");
+            const cancelBtn = el("button", "取消", "mws-btn");
+            const okBtn = el("button", confirmText, "mws-btn mws-btn-primary");
+            cancelBtn.type = okBtn.type = "button";
+            let settled = false;
+            const finish = val => {
+                if (settled) return;
+                settled = true;
+                box.close();
+                resolve(val);
+            };
+            cancelBtn.onclick = () => finish(false);
+            okBtn.onclick = () => finish(true);
+            box.onclose = () => {
+                if (!settled) { settled = true; resolve(false); }
+                box.remove();
+            };
+            actions.append(cancelBtn, okBtn);
+            box.append(actions);
+            document.body.append(box);
+            box.showModal();
+        });
+    }
+    function clearCardMasks(card) {
+        if (!card) return false;
+        const had = Boolean(
+            card.paint ||
+            card.subject_selection ||
+            (card.layers && Object.values(card.layers).some(Boolean)) ||
+            (card.states && Object.keys(card.states).length) ||
+            (card.used && Object.keys(card.used).length)
+        );
+        card.paint = "";
+        card.layers = Object.create(null);
+        card.states = {};
+        card.used = {};
+        delete card.subject_selection;
+        note(card.slot, []);
+        return had;
+    }
+    function flush(discardEditor = false) {
+        if (discardEditor && editor) editor.dirty = false;
         editor?.destroy();
         editor = null;
     }
@@ -149,6 +229,8 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
         const card = current;
         ui.title.title = ui.title.textContent = card ? (card.slot+1)+" · "+(card.file || "无图片") : "预览";
         ui.edit.disabled = busy || !card?.file || !card.features.length;
+        if (ui.clearCard) ui.clearCard.disabled = busy || !card?.file;
+        if (ui.clearGroup) ui.clearGroup.disabled = busy || !all().length;
         ui.edit.textContent = editing ? "完成编辑" : "编辑遮罩";
         ui.edit.classList.toggle("mws-btn-primary", editing);
         dialog.classList.toggle("is-editing", editing);
@@ -187,10 +269,29 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
         }
         if (token !== version) { instance.destroy(); return; }
     }
+    function multiviewTargets() {
+        const g = ui.group.value;
+        if (g && g !== "all") return all().filter(c => String(c.group || "") === g);
+        if (current?.group) return all().filter(c => String(c.group || "") === current.group);
+        if (selected.size) return all().filter(c => selected.has(c));
+        return current ? [current] : [];
+    }
+    function syncMultiviewSelect() {
+        if (!ui.multiview) return;
+        const targets = multiviewTargets();
+        const rank = { off: 0, standard: 1, high: 2 };
+        let mv = "off";
+        for (const c of targets) {
+            const m = c.multiview_mode || "off";
+            if ((rank[m] || 0) > (rank[mv] || 0)) mv = m;
+        }
+        ui.multiview.value = mv;
+    }
     function select(card, edit=false) {
         flush();
         current = card;
         editing = Boolean(edit && card?.file && card.features.length);
+        syncMultiviewSelect();
         gallery();
         preview().catch(err => say(err.message));
     }
@@ -220,12 +321,20 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
     ui.model.value = Object.hasOwn(models,current?.part_model) ? current.part_model : "auto";
     ui.quality.value = ["fast","standard","fine"].includes(current?.quality) ? current.quality : "standard";
     ui.resolution.value = String(current?.resolution || 0);
+    if (ui.useVlm) {
+        ui.useVlm.checked = getVlmPaintEnabled();
+        ui.useVlm.onchange = () => setVlmPaintEnabled(ui.useVlm.checked);
+    }
     api.fetchApi("/moss_character/segment_info").then(r=>r.json()).then(data=>{
-        const installed = new Set(["auto","rules",...data.backends.filter(b=>b.available).map(b=>b.id)]);
-        if (data.face_available) installed.add("face");
+        const installed = new Set(["auto", ...data.backends.filter(b=>b.available).map(b=>b.id)]);
         for (const option of ui.model.options) if (!installed.has(option.value)) {
             if (option.selected) ui.model.value="auto";
             option.disabled = true; option.textContent += "（未安装）";
+        }
+        if (ui.useVlmLabel && data.vlm) {
+            ui.useVlmLabel.textContent = data.vlm.available
+                ? `VLM 语义辅助绘制（常开 · ${data.vlm.label}）`
+                : "VLM 语义辅助绘制（常开 · 自动复用编码器/外部API）";
         }
     }).catch(()=>say("无法读取模型列表，可用规则识别"));
     ui.filter.onchange = () => { selected.clear(); for(const c of visible()) if(c.enabled && c.file) selected.add(c); select([...selected][0]); };
@@ -236,7 +345,19 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
         ui.group.value = names.includes(currentGroup) ? currentGroup : "all";
     }
     refreshGroups();
-    ui.group.onchange = () => { selected.clear(); for(const c of visible()) if(c.enabled && c.file) selected.add(c); select([...selected][0]); };
+    ui.group.onchange = () => { selected.clear(); for(const c of visible()) if(c.enabled && c.file) selected.add(c); select([...selected][0]); syncMultiviewSelect(); };
+    if (ui.multiview) {
+        ui.multiview.onchange = () => {
+            const targets = multiviewTargets();
+            if (!targets.length) return;
+            for (const c of targets) c.multiview_mode = ui.multiview.value;
+            sync();
+            const scopeName = ui.group.value !== "all" ? `分组「${ui.group.value}」`
+                : current?.group ? `分组「${current.group}」` : `已选 ${targets.length} 张参考图`;
+            const label = ui.multiview.options[ui.multiview.selectedIndex]?.textContent || ui.multiview.value;
+            say(`已为${scopeName}设置多视角烘焙：${label}`);
+        };
+    }
     ui.selectGroup.onclick = () => {
         selected.clear();
         for (const c of visible()) if (c.enabled && c.file) selected.add(c);
@@ -250,6 +371,58 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
         gallery();
     };
     ui.edit.onclick = () => select(current,!editing);
+    if (ui.clearCard) {
+        ui.clearCard.onclick = async () => {
+            if (busy || !current?.file) return;
+            const ok = await studioConfirm(
+                "清除单图遮罩",
+                `确认清除「${current.slot + 1} · ${current.file}」的全部特征遮罩吗？此操作不可撤销。`,
+                "确认清除"
+            );
+            if (!ok) return;
+            flush(true);
+            clearCardMasks(current);
+            sync();
+            render();
+            select(current, editing);
+            say(`已清除第 ${current.slot + 1} 张图的全部遮罩`);
+        };
+    }
+    if (ui.clearGroup) {
+        ui.clearGroup.onclick = async () => {
+            if (busy) return;
+            const g = ui.group.value;
+            let targets = [];
+            let scopeLabel = "";
+            if (g && g !== "all") {
+                targets = all().filter(c => String(c.group || "") === g);
+                scopeLabel = `分组「${g}」（${targets.length} 张图）`;
+            } else if (selected.size) {
+                targets = all().filter(c => selected.has(c));
+                scopeLabel = `已勾选的 ${targets.length} 张图`;
+            } else {
+                targets = visible();
+                scopeLabel = `当前列表的 ${targets.length} 张图`;
+            }
+            if (!targets.length) {
+                say("没有可清除遮罩的图片");
+                return;
+            }
+            const ok = await studioConfirm(
+                "清除组遮罩",
+                `确认清除${scopeLabel}的全部特征遮罩吗？此操作不可撤销。`,
+                "确认清除全部"
+            );
+            if (!ok) return;
+            const touchesCurrent = current && targets.includes(current);
+            if (touchesCurrent) flush(true);
+            for (const c of targets) clearCardMasks(c);
+            sync();
+            render();
+            select(current, editing);
+            say(`已清除${scopeLabel}的全部遮罩`);
+        };
+    }
     ui.retry.onchange = () => { ui.fallback.disabled = !ui.retry.checked; };
     ui.view.onchange = () => select(current);
     async function importList(files) {
@@ -323,7 +496,7 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
                     if (message.endsWith("完成")) preview().catch(e=>say(e.message));
                 };
                 try {
-                    const result = await processCard(card,{retry:ui.retry.checked,fallback:ui.fallback.checked,checkpoint,report});
+                    const result = await processCard(card,{use_vlm:ui.useVlm ? ui.useVlm.checked : getVlmPaintEnabled(),retry:ui.retry.checked,fallback:ui.fallback.checked,checkpoint,report});
                     if (result.stopped) break;
                 } catch (error) {
                     card.states = Object.fromEntries(active(card).map(n=>[n,"待检查 · "+error.message]));
@@ -337,6 +510,16 @@ export function openStudio({cards, imageUrl, MaskEditor, palette, addFiles, sync
     };
     dialog.onkeydown = e => e.stopPropagation();
     dialog.oncancel = e => { if (busy) e.preventDefault(); };
+    if (ui.save) {
+        ui.save.onclick = () => {
+            if (busy) return;
+            editor?.commit?.();
+            for (const card of all()) note(card.slot, active(card).filter(n => card.states?.[n]?.startsWith("待检查")));
+            sync();
+            render();
+            say("已保存当前修改");
+        };
+    }
     ui.done.onclick = () => dialog.close();
     dialog.onclose = () => {
         flush(); version++;

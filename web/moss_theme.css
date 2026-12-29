@@ -1,0 +1,79 @@
+/* web/moss_theme.css — Native ComfyUI Theme Tokens for MOSS panels */
+:root {
+  /* Surfaces mapped to ComfyUI native CSS variables */
+  --bl-canvas: var(--bg-color, #202020);
+  --bl-panel: var(--comfy-menu-bg, #353535);
+  --bl-subpanel: var(--comfy-menu-secondary-bg, #2a2a2a);
+  --bl-row-alt: var(--comfy-input-bg, #222222);
+  --bl-header: var(--comfy-menu-secondary-bg, #2c2c2c);
+  --bl-widget: var(--comfy-input-bg, #222222);
+  --bl-widget-hover: var(--p-surface-700, #3f3f46);
+  --bl-widget-active: var(--p-surface-600, #52525b);
+  --bl-input: var(--comfy-input-bg, #222222);
+  --bl-border: var(--border-color, #4e4e4e);
+  --bl-border-soft: var(--border-color, #4e4e4e);
+  --bl-border-hi: var(--p-primary-color, #64b5f6);
+
+  /* Typography */
+  --bl-text: var(--input-text, #dddddd);
+  --bl-text-muted: var(--descrip-text, #999999);
+  --bl-text-dim: var(--descrip-text, #777777);
+  --bl-font: 12px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  /* Native ComfyUI Accents */
+  --bl-blue: var(--p-primary-color, #3b82f6);
+  --bl-blue-hi: var(--p-primary-hover-color, #60a5fa);
+  --bl-blue-dim: var(--p-primary-active-color, #2563eb);
+  --bl-blue-ring: var(--p-primary-color, #60a5fa);
+  --bl-green: #22c55e;
+  --bl-teal: #14b8a6;
+  --bl-amber: #f59e0b;
+  --bl-red: var(--error-text, #ef4444);
+  --bl-red-bg: rgba(239, 68, 68, 0.16);
+  --bl-violet: #8b5cf6;
+  --bl-violet-bg: rgba(139, 92, 246, 0.16);
+
+  /* Geometry & Depth */
+  --bl-r: 4px;
+  --bl-r-md: 6px;
+  --bl-r-lg: 8px;
+  --bl-inset: none;
+  --bl-well: none;
+  --bl-dialog-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+}
+
+/* Shared native-friendly scrollbars across MOSS surfaces */
+:is(.mpm-root, .gc-inline-root, .mrs-root, .mcr-panel, .mcr-cards-panel, .mcr-hint, .mws, .moss-generation-control, .scope-layers) ::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+:is(.mpm-root, .gc-inline-root, .mrs-root, .mcr-panel, .mcr-cards-panel, .mcr-hint, .mws, .moss-generation-control, .scope-layers) ::-webkit-scrollbar-thumb {
+  background: var(--border-color, #555555);
+  border-radius: 999px;
+}
+:is(.mpm-root, .gc-inline-root, .mrs-root, .mcr-panel, .mcr-cards-panel, .mcr-hint, .mws, .moss-generation-control, .scope-layers) ::-webkit-scrollbar-thumb:hover {
+  background: var(--descrip-text, #777777);
+}
+:is(.mpm-root, .gc-inline-root, .mrs-root, .mcr-panel, .mcr-cards-panel, .mcr-hint, .mws, .moss-generation-control, .scope-layers) ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Native-accent range sliders & checkboxes */
+:is(.mpm-root, .gc-inline-root, .mrs-root, .mcr-panel, .mcr-cards-panel, .mws, .moss-generation-control) input[type="range"] {
+  accent-color: var(--bl-blue);
+  height: 18px;
+  cursor: pointer;
+  margin: 0;
+}
+:is(.mpm-root, .gc-inline-root, .mrs-root, .mcr-panel, .mcr-cards-panel, .mws, .moss-generation-control, .scope-layers) input[type="checkbox"] {
+  accent-color: var(--bl-blue);
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+
+/* Tabular numbers for aligned sliders/sizes/tokens */
+:is(.mpm-root, .gc-inline-root, .mrs-root, .mcr-panel, .mcr-cards-panel, .mws, .moss-generation-control, .scope-layers) input[type="number"],
+.mpm-badge, .mpm-summary, .mrs-brush-val, .gc-feat-num {
+  font-variant-numeric: tabular-nums;
+}

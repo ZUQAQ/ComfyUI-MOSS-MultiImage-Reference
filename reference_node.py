@@ -39,7 +39,7 @@ class MossReferenceCards(io.ComfyNode):
         return io.Schema(
             node_id="MossReferenceCards",
             display_name="MOSS 参考图",
-            category="MOSS Character",
+            category="MOSS/核心",
             description="参考图片位随连线扩展。选图、框选、写特征后把参考图数据交给 MOSS 角色预设生图节点。",
             inputs=[
                 _grow("images", "image_", io.Image),

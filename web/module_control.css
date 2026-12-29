@@ -1,6 +1,28 @@
-.mcr-module-control { display: grid; gap: 5px; padding: 3px 9px 7px; color: #dce6f5; font: 13px/1.35 system-ui, sans-serif; }
-.mcr-module-control button { display: flex; justify-content: space-between; align-items: center; gap: 8px; border: 1px solid #445168; border-radius: 6px; padding: 6px 9px; background: #242d3c; color: inherit; cursor: pointer; font: inherit; }
-.mcr-module-control button[aria-pressed="true"] { border-color: #6489ca; background: #2c4265; }
-.mcr-module-control button:focus-visible { outline: 2px solid #86adff; outline-offset: 1px; }
-.mcr-module-state { color: #bac7df; font-size: 12px; }
-.mcr-module-control button[aria-pressed="true"] .mcr-module-state { color: #e3eeff; }
+@import url("./moss_theme.css");
+
+/* MOSS 模块中控 — Blender Outliner Collection Toggle */
+.mcr-module-control {
+  display: grid; gap: 3px; padding: 5px 7px 7px;
+  color: var(--bl-text); font: var(--bl-font);
+  background: var(--bl-panel);
+}
+.mcr-module-control button {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  height: 26px; border: 1px solid var(--bl-border); border-left: 3px solid var(--bl-border-soft);
+  border-radius: var(--bl-r); padding: 0 8px;
+  background: var(--bl-subpanel); color: var(--bl-text);
+  cursor: pointer; font: inherit; box-shadow: var(--bl-inset);
+}
+.mcr-module-control button:hover { background: var(--bl-widget); }
+.mcr-module-control button[aria-pressed="true"] {
+  border-left-color: var(--bl-blue-ring);
+  background: #2e3b4e; color: #fff; font-weight: 600;
+}
+.mcr-module-control button:focus-visible { outline: 1px solid var(--bl-blue-ring); outline-offset: 1px; }
+.mcr-module-state {
+  color: var(--bl-text-dim); font-size: 10.5px; padding: 0 5px;
+  background: var(--bl-input); border-radius: 2px; line-height: 16px;
+}
+.mcr-module-control button[aria-pressed="true"] .mcr-module-state {
+  background: var(--bl-blue); color: #fff;
+}

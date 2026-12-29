@@ -1,5 +1,5 @@
 import { LayerEditor } from "./layer_editor.js";
-import { openStudio, processCard } from "./studio.js";
+import { getVlmPaintEnabled, openStudio, processCard, setVlmPaintEnabled } from "./studio.js";
 import { recognizeBatch } from "./batch.js";
 import { app } from "../../scripts/app.js";
 import { isSimple } from "./project_mode.js";
@@ -25,6 +25,11 @@ const FEATURES = KNOWN_FEATURES;
 const PALETTE = ["#e2504f", "#3f7bd9", "#37a06b", "#d59a2a", "#8b5cf6", "#e06fa6", "#12a5b0", "#8a6d3b", "#5b6b7a"];
 const MAX_SLOTS = 12;
 const MASK_TYPES = [["paint", "绘制遮罩"], ["whole", "整图"], ["auto", "自动遮罩"]];
+const MULTIVIEW_OPTIONS = [
+    ["off", "多视角：关（仅原图）"],
+    ["standard", "3D多视角：标准（侧视+特写）"],
+    ["high", "3D多视角：高精度（全视角+特写+均衡）"],
+];
 
 function createNode(tag, className, text) {
     const node = document.createElement(tag);
@@ -59,6 +64,7 @@ function parseCards(value, legacy) {
             file: String(raw.file || ""),
             enabled: raw.enabled !== false,
             group: cleanGroupName(raw.group),
+            multiview_mode: ["off", "standard", "high"].includes(raw.multiview_mode) ? raw.multiview_mode : "off",
             subject_selection: raw.subject_selection,
             subject_backend: typeof raw.subject_backend === "string" ? raw.subject_backend : "",
             subject_quality: raw.subject_quality,
@@ -79,15 +85,20 @@ function parseCards(value, legacy) {
 
 function fromTraits(raw) {
     if (Array.isArray(raw.features) && raw.features.length) {
-        return raw.features.map((feature) => ({
-            name: String(feature.name || "").trim(),
-            weight: Number(feature.weight ?? 1),
-            savedWeight: feature.savedWeight,
-            subtract: Array.isArray(feature.subtract) ? [...feature.subtract] : undefined,
-            color: String(feature.color || ""),
-            mode: ["paint", "whole", "auto"].includes(feature.mode) ? feature.mode : "paint",
-            category: String(feature.category || "").trim(),
-        })).filter((feature) => feature.name);
+        return raw.features.map((feature) => {
+            const desc = String(feature.description || "").trim().slice(0, 160);
+            const item = {
+                name: String(feature.name || "").trim(),
+                weight: Number(feature.weight ?? 1),
+                savedWeight: feature.savedWeight,
+                subtract: Array.isArray(feature.subtract) ? [...feature.subtract] : undefined,
+                color: String(feature.color || ""),
+                mode: ["paint", "whole", "auto"].includes(feature.mode) ? feature.mode : "paint",
+                category: String(feature.category || "").trim(),
+            };
+            if (desc) item.description = desc;
+            return item;
+        }).filter((feature) => feature.name);
     }
     const traits = Array.isArray(raw.traits) ? raw.traits : [];
     return traits.map((trait) => ({
@@ -104,18 +115,24 @@ function serialize(cards) {
         file: card.file,
         enabled: card.enabled,
         group: cleanGroupName(card.group),
+        multiview_mode: ["off", "standard", "high"].includes(card.multiview_mode) ? card.multiview_mode : "off",
         subject_selection: card.subject_selection,
         subject_backend: card.subject_backend,
         subject_quality: card.subject_quality,
-        features: card.features.map((feature) => ({
-            name: feature.name,
-            weight: feature.weight,
-            savedWeight: feature.savedWeight,
-            subtract: Array.isArray(feature.subtract) ? [...feature.subtract] : undefined,
-            color: feature.color,
-            mode: feature.mode,
-            category: String(feature.category || "").trim(),
-        })),
+        features: card.features.map((feature) => {
+            const desc = String(feature.description || "").trim().slice(0, 160);
+            const item = {
+                name: feature.name,
+                weight: feature.weight,
+                savedWeight: feature.savedWeight,
+                subtract: Array.isArray(feature.subtract) ? [...feature.subtract] : undefined,
+                color: feature.color,
+                mode: feature.mode,
+                category: String(feature.category || "").trim(),
+            };
+            if (desc) item.description = desc;
+            return item;
+        }),
         paint: card.paint,
         layers: card.layers,
         token_budget: card.token_budget,
@@ -166,9 +183,27 @@ function categorySelect(feature, onChange) {
     return select;
 }
 
+async function segmentPoints(file, points, labels) {
+    let response = await api.fetchApi("/moss_character/segment_points", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ file, points, labels }),
+    });
+    if (response.status === 404 || response.status === 405) {
+        response = await api.fetchApi("/moss_character/recognize", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "segment_points", file, points, labels }),
+        });
+    }
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `点选抠图失败：HTTP ${response.status}`);
+    return data;
+}
+
 class MaskEditor extends LayerEditor {
     constructor(card, canvas, toolbar, onClose, options) {
-        super(card, canvas, toolbar, onClose, {imageUrl, paletteFor, ...options});
+        super(card, canvas, toolbar, onClose, {imageUrl, paletteFor, segmentPoints, ...options});
     }
 }
 
@@ -181,9 +216,16 @@ function createCardsWidget(node, root) {
     const toolbar = createNode("div", "mcr-cards-toolbar");
     const title = createNode("span", "mcr-cards-title", "参考图片");
     const hint = createNode("span", "mcr-cards-hint", "0 张");
+    const vlmWrap = createNode("label", "mcr-vlm-toggle");
+    vlmWrap.title = "常开：识别参考图学习特征时自动调用文本编码器 VLM 辅助定位（支持自定义特征，配合 SAM2 精修轮廓）";
+    const vlmCheck = document.createElement("input");
+    vlmCheck.type = "checkbox";
+    vlmCheck.checked = getVlmPaintEnabled();
+    vlmCheck.addEventListener("change", () => setVlmPaintEnabled(vlmCheck.checked));
+    vlmWrap.append(vlmCheck, createNode("span", "", "VLM 绘制"));
     const batch = createNode("button", "mcr-mini-btn mcr-primary", "一键识别全部");
     const upload = createNode("button", "mcr-mini-btn", "添加图片");
-    toolbar.append(title, hint, createNode("span", "mcr-spacer"), upload, batch);
+    toolbar.append(title, hint, createNode("span", "mcr-spacer"), vlmWrap, upload, batch);
     const progress = createNode("div", "mcr-progress");
     progress.setAttribute("role", "status");
     const report = message => progress.textContent = message;
@@ -214,9 +256,51 @@ function createCardsWidget(node, root) {
     const simpleHelp = createNode("div", "mcr-progress", "启用的参考图统一提取为「主体」。可手动画蒙版、选择模型绘制，或使用整图。");
     toolbar.after(simpleHelp);
     function simpleMode() {
-        if (!node.graph) return false;
-        const targets = (node.getOutputNodes?.(0) || []).filter(item => item.comfyClass === "MossCharacterPresetImage");
-        return targets.length > 0 && targets.every(isSimple);
+        if (!node?.graph) return false;
+        try {
+            const targets = (node.getOutputNodes?.(0) || []).filter(item => item.comfyClass === "MossCharacterPresetImage");
+            return targets.length > 0 && targets.every(isSimple);
+        } catch {
+            return false;
+        }
+    }
+
+    function cardNotice(message, inlineTarget) {
+        report(message);
+        if (inlineTarget) inlineTarget.textContent = message;
+    }
+
+    function cardConfirmDialog(titleText, messageText, confirmText = "确认") {
+        return new Promise(resolve => {
+            const dlg = createNode("dialog", "mcr-dialog");
+            dlg.onkeydown = event => event.stopPropagation();
+            dlg.addEventListener("click", event => event.stopPropagation());
+            dlg.append(
+                createNode("div", "mcr-dialog-title", titleText),
+                createNode("div", "mcr-progress", messageText),
+            );
+            const actions = createNode("div", "mcr-dialog-actions");
+            const cancelBtn = createNode("button", "mcr-mini-btn", "取消");
+            const okBtn = createNode("button", "mcr-mini-btn mcr-primary", confirmText);
+            cancelBtn.type = okBtn.type = "button";
+            let settled = false;
+            const finish = val => {
+                if (settled) return;
+                settled = true;
+                dlg.close();
+                resolve(val);
+            };
+            cancelBtn.onclick = () => finish(false);
+            okBtn.onclick = () => finish(true);
+            dlg.onclose = () => {
+                if (!settled) { settled = true; resolve(false); }
+                dlg.remove();
+            };
+            actions.append(cancelBtn, okBtn);
+            dlg.appendChild(actions);
+            document.body.appendChild(dlg);
+            dlg.showModal();
+        });
     }
 
     function sync() {
@@ -307,20 +391,42 @@ function createCardsWidget(node, root) {
         dialog.addEventListener("click", (event) => event.stopPropagation());
         const title = createNode("div", "mcr-dialog-title", `参考图 ${card.slot + 1} 的特征`);
         dialog.appendChild(title);
+        const dialogNote = createNode("div", "mcr-progress", "");
         const body = createNode("div", "mcr-dialog-body");
+        body.appendChild(dialogNote);
         const categoryDefaults = new Map(card.features
             .filter(feature => feature.category)
             .map(feature => [feature.name, feature.category]));
         for (const name of new Set([...FEATURES, ...card.features.map(f => f.name)])) {
             const row = createNode("div", "mcr-check");
-            function renderCategory() {
+            function renderExtras() {
                 row.querySelector(".mcr-class-wrap")?.remove();
-                if (FEATURES.includes(name)) return;
+                row.querySelector(".mcr-desc-wrap")?.remove();
                 const feature = card.features.find(item => item.name === name);
                 if (!feature) return;
-                const wrap = createNode("span", "mcr-class-wrap");
-                wrap.append(createNode("span", "mcr-label", "类别"), categorySelect(feature, sync));
-                row.append(wrap);
+                if (!FEATURES.includes(name)) {
+                    const wrap = createNode("span", "mcr-class-wrap");
+                    wrap.append(createNode("span", "mcr-label", "类别"), categorySelect(feature, sync));
+                    row.append(wrap);
+                }
+                const descWrap = createNode("span", "mcr-desc-wrap");
+                descWrap.style.flex = "1 1 180px";
+                descWrap.style.display = "inline-flex";
+                descWrap.style.marginLeft = "6px";
+                const descInput = createNode("input", "mcr-input");
+                descInput.maxLength = 160;
+                descInput.placeholder = "可选视觉描述（如 红色双马尾 / golden badge）";
+                descInput.title = "填写该特征的视觉描述，可提升自动识别定位精度并作为烘焙后的默认描述";
+                descInput.value = String(feature.description || "");
+                descInput.style.width = "100%";
+                descInput.addEventListener("change", () => {
+                    const val = descInput.value.trim().slice(0, 160);
+                    if (val) feature.description = val;
+                    else delete feature.description;
+                    sync();
+                });
+                descWrap.append(descInput);
+                row.append(descWrap);
             }
             const box = createNode("input");
             box.type = "checkbox";
@@ -328,7 +434,7 @@ function createCardsWidget(node, root) {
             box.addEventListener("change", async () => {
                 if (box.checked && card.features.length >= 8) {
                     box.checked = false;
-                    window.alert("每张图最多选择 8 个特征。");
+                    cardNotice("每张图最多选择 8 个特征。", dialogNote);
                     return;
                 }
                 if (box.checked) {
@@ -344,16 +450,16 @@ function createCardsWidget(node, root) {
                     dialog.inert = false;
                     if (!removed) {
                         box.checked = true;
-                        window.alert("无法读取遮罩，已保留原特征。");
+                        cardNotice("无法读取遮罩，已保留原特征。", dialogNote);
                         return;
                     }
                 }
                 sync();
                 render();
-                renderCategory();
+                renderExtras();
             });
             row.append(box, createNode("span", "", name));
-            renderCategory();
+            renderExtras();
             body.appendChild(row);
         }
         const custom = createNode("div", "mcr-row");
@@ -364,7 +470,10 @@ function createCardsWidget(node, root) {
         input.placeholder = "自定义特征（如人名）";
         const add = createNode("button", "mcr-mini-btn", "添加");
         add.addEventListener("click", () => {
-            if (card.features.length >= 8) return window.alert("每张图最多选择 8 个特征。");
+            if (card.features.length >= 8) {
+                cardNotice("每张图最多选择 8 个特征。", dialogNote);
+                return;
+            }
             const name = input.value.trim();
             if (name && !card.features.some((feature) => feature.name === name)) {
                 const feature = { name, weight: 1, color: "", mode: "paint" };
@@ -523,7 +632,7 @@ function createCardsWidget(node, root) {
                         if (members.some(card => !findFeature(card, name) && card.features.length >= 8)) {
                             box.checked = false;
                             box.indeterminate = holders.length > 0 && holders.length < members.length;
-                            window.alert("每张图最多选择 8 个特征，已取消。");
+                            cardNotice("每张图最多选择 8 个特征，已取消。", note);
                             return;
                         }
                         const category = categorySel && categorySel.value !== "__keep__" ? categorySel.value : "";
@@ -538,7 +647,7 @@ function createCardsWidget(node, root) {
                             if (!findFeature(card, name)) continue;
                             if (!(await removeCardFeature(card, name))) {
                                 dialog.inert = false;
-                                window.alert("无法读取遮罩，已保留原特征。");
+                                cardNotice("无法读取遮罩，已保留原特征。", note);
                                 rebuild();
                                 return;
                             }
@@ -566,7 +675,7 @@ function createCardsWidget(node, root) {
             if (!name) return;
             const missing = members.filter(card => !findFeature(card, name));
             if (missing.length && members.some(card => !findFeature(card, name) && card.features.length >= 8)) {
-                window.alert("每张图最多选择 8 个特征。");
+                cardNotice("每张图最多选择 8 个特征。", note);
                 return;
             }
             for (const card of missing) {
@@ -594,6 +703,119 @@ function createCardsWidget(node, root) {
         dialog.showModal();
     }
 
+    async function discoverAndApplyGroupFeatures(group, members, triggerBtn) {
+        const targetCards = members.filter(c => c.enabled && c.file);
+        if (!targetCards.length) {
+            report(group ? `分组「${group}」没有已启用的参考图，无法识别特征。` : "当前图片未加载，无法识别特征。");
+            return;
+        }
+        const files = targetCards.map(c => c.file);
+        const origLabel = triggerBtn ? triggerBtn.textContent : "识别总特征";
+        if (triggerBtn) {
+            triggerBtn.disabled = true;
+            triggerBtn.textContent = "识别中…";
+        }
+        const scopeText = group ? `分组「${group}」（共 ${targetCards.length} 张）` : `参考图 ${targetCards[0].slot + 1}`;
+        report(`正在逐张识别${scopeText}的可见特征并自动写入描述词…`);
+        try {
+            let resp = await api.fetchApi("/moss_character/discover_features", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ files, max_features: 8, per_image: true }),
+            });
+            if (resp.status === 404 || resp.status === 405) {
+                resp = await api.fetchApi("/moss_character/recognize", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "discover_features", files, max_features: 8, per_image: true }),
+                });
+            }
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok) throw new Error(data.error || `识别特征失败 (HTTP ${resp.status})`);
+
+            const perImageList = Array.isArray(data.per_image) ? data.per_image : [];
+            const byFile = new Map();
+            for (const entry of perImageList) {
+                if (entry && entry.file) byFile.set(entry.file, Array.isArray(entry.features) ? entry.features : []);
+            }
+            const fallbackRaw = Array.isArray(data.features) ? data.features : [];
+
+            const isRealVision = Boolean(data.backend && data.backend !== "fallback");
+            const addedNames = new Set();
+            const removedNames = new Set();
+            let descFilledCount = 0;
+            let capped = false;
+            let touchedCards = 0;
+
+            for (const card of targetCards) {
+                const rawList = byFile.has(card.file) ? byFile.get(card.file) : fallbackRaw;
+                const recommended = rawList.filter(f => f && f.recommended && String(f.name || "").trim());
+                const chosen = (recommended.length ? recommended : rawList.slice(0, 8))
+                    .map(f => ({
+                        name: String(f.name || "").trim().slice(0, 24),
+                        category: String(f.category || "").trim(),
+                        description: String(f.description || "").trim().slice(0, 160),
+                    }))
+                    .filter(f => f.name);
+                if (!chosen.length) continue;
+                touchedCards++;
+                // When a real vision model analyzed this specific image, remove unmasked default/absent features
+                // (e.g. remove default "脸" on back-view images that only have a hat/hood), while preserving any masked feature!
+                if (isRealVision) {
+                    const detectedSet = new Set(chosen.map(c => c.name));
+                    for (const old of [...card.features]) {
+                        if (detectedSet.has(old.name)) continue;
+                        const hasLayerMask = Boolean(card.layers && card.layers[old.name]);
+                        const hasLegacyPaint = Boolean(!card.layers && card.paint);
+                        if (!hasLayerMask && !hasLegacyPaint) {
+                            card.features = card.features.filter(f => f.name !== old.name);
+                            delete card.states?.[old.name];
+                            delete card.used?.[old.name];
+                            removedNames.add(old.name);
+                        }
+                    }
+                }
+                for (const item of chosen) {
+                    let feat = card.features.find(f => f.name === item.name);
+                    if (!feat) {
+                        if (card.features.length >= 8) {
+                            capped = true;
+                            continue;
+                        }
+                        feat = { name: item.name, weight: 1, color: "", mode: "paint" };
+                        card.features.push(feat);
+                        addedNames.add(item.name);
+                    }
+                    if (!FEATURES.includes(item.name) && item.category && !feat.category) {
+                        feat.category = item.category;
+                    }
+                    if (item.description && !feat.description) {
+                        feat.description = item.description;
+                        descFilledCount++;
+                    }
+                }
+            }
+            sync();
+            render();
+            const backendLabel = data.backend_label || data.backend || "视觉模型";
+            const addedList = [...addedNames];
+            const removedList = [...removedNames];
+            const parts = [`已通过「${backendLabel}」逐张识别 ${touchedCards} 张图`];
+            if (addedList.length) parts.push(`新增特征（${addedList.join("、")}）`);
+            if (removedList.length) parts.push(`移除该视角未出现的无遮罩特征（${removedList.join("、")}）`);
+            if (descFilledCount) parts.push(`自动写入 ${descFilledCount} 条描述词`);
+            if (capped) parts.push("部分图片已达 8 项上限");
+            report(parts.join("，") + "；可在卡片或「组编辑特征」中人工调整。");
+        } catch (err) {
+            report(err?.message || "识别特征失败");
+        } finally {
+            if (triggerBtn) {
+                triggerBtn.disabled = false;
+                triggerBtn.textContent = origLabel;
+            }
+        }
+    }
+
     function normalizeGroupClass(value) {
         const text = String(value || "").trim();
         return FEATURE_CLASSES.includes(text) ? text : "";
@@ -602,14 +824,9 @@ function createCardsWidget(node, root) {
     const notes = new Map();
 
     const BACKEND_OPTIONS = [
-        { id: "", short: "自动" },
-        { id: "clothes", short: "衣服解析" },
-        { id: "rules", short: "规则识别" },
-        { id: "auto", short: "自动推荐" },
-        { id: "face", short: "面部解析" },
-        { id: "birefnet", short: "前景抠图" },
-        { id: "sam2", short: "SAM2" },
-        { id: "schp", short: "SCHP" },
+        { id: "", short: "自动（全能模型）" },
+        { id: "grounding_dino", short: "GroundingDINO + SAM2.1" },
+        { id: "florence2", short: "Florence-2 + SAM2.1" },
     ];
     const backendsState = {};
     let backendsKnown = false;
@@ -618,14 +835,17 @@ function createCardsWidget(node, root) {
         if (backendsKnown) return;
         try {
             const response = await api.fetchApi("/moss_character/segment_info");
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data = await response.json().catch(() => ({}));
-            Object.assign(backendsState, {rules:true,auto:true,face:!!data.face_available});
-            for (const item of data.backends ?? []) backendsState[item.id] = !!item.available;
+            if (!Array.isArray(data.backends)) throw new Error("segment_info 返回格式不正确");
+            Object.assign(backendsState, { auto: true });
+            for (const item of data.backends) backendsState[item.id] = !!item.available;
+            backendsKnown = true;
+            render();
         } catch (error) {
+            // Keep backendsKnown=false on failure: unknown != uninstalled, so options must not be disabled forever.
             console.error("[MOSS] 读取识别模型状态失败", error);
         }
-        backendsKnown = true;
-        render();
     }
 
     function showUncovered(slot, names) {
@@ -637,7 +857,7 @@ function createCardsWidget(node, root) {
     }
 
     async function autoSegment(card) {
-        const {states} = await processCard(card, {report:message => {
+        const {states} = await processCard(card, {use_vlm: vlmCheck.checked, report:message => {
             report("参考图 " + (card.slot+1) + " · " + message);
             sync();
         }});
@@ -684,10 +904,30 @@ function createCardsWidget(node, root) {
         const head = createNode("div", "mcr-group-head");
         head.append(createNode("strong", "mcr-group-title", group ? `分组：${group}` : "未分组"),
             createNode("span", "mcr-cards-hint", `${items.length} 张`));
+        const mvSelect = createNode("select", "mcr-mini-select mcr-group-mv");
+        mvSelect.title = "3D多视角增广烘焙（支持单图组与多图组：自动联动3D相机视角补齐侧视、五官高分特写与多视角权重均衡）";
+        for (const [val, text] of MULTIVIEW_OPTIONS) mvSelect.append(new Option(text, val));
+        const rank = { off: 0, standard: 1, high: 2 };
+        let groupMv = "off";
+        for (const card of items) {
+            const m = card.multiview_mode || "off";
+            if ((rank[m] || 0) > (rank[groupMv] || 0)) groupMv = m;
+        }
+        mvSelect.value = groupMv;
+        mvSelect.addEventListener("change", () => {
+            for (const card of items) card.multiview_mode = mvSelect.value;
+            sync();
+            render();
+        });
+        head.appendChild(mvSelect);
         if (group) {
             const edit = createNode("button", "mcr-mini-btn", "组编辑特征");
             edit.type = "button";
             edit.onclick = () => groupFeatureDialog(group, items);
+            const discover = createNode("button", "mcr-mini-btn mcr-primary", "识别总特征");
+            discover.type = "button";
+            discover.title = "一键分析本组角色包含的所有特征并直接添加到本组（可在卡片或「组编辑特征」中人工调整）";
+            discover.onclick = () => locked(() => discoverAndApplyGroupFeatures(group, items, discover));
             const rename = createNode("button", "mcr-mini-btn", "重命名");
             rename.type = "button";
             rename.onclick = () => groupNameDialog(`重命名分组「${group}」`, group, name => {
@@ -695,7 +935,7 @@ function createCardsWidget(node, root) {
                 sync();
                 render();
             });
-            head.append(edit, rename);
+            head.append(edit, discover, rename);
         }
         section.appendChild(head);
         for (const card of items) section.appendChild(renderCard(card, false));
@@ -717,8 +957,8 @@ function createCardsWidget(node, root) {
         });
         enabled.append(toggle, createNode("span", "", "参与保存"));
         const remove = createNode("button", "mcr-mini-btn", "移除图片位");
-        remove.addEventListener("click", () => {
-            if (hasMask(card) && !confirm("移除这张参考图和已绘制的遮罩？")) return;
+        remove.addEventListener("click", async () => {
+            if (hasMask(card) && !(await cardConfirmDialog("移除参考图", "确认移除这张参考图和已绘制的遮罩吗？", "确认移除"))) return;
             notes.delete(card.slot);
             cards.delete(card.slot);
             render();
@@ -748,7 +988,19 @@ function createCardsWidget(node, root) {
                 render();
             });
             groupPick.append(createNode("span", "", "分组"), groupSelect);
-            head.append(name, groupPick, enabled, remove);
+            if (!card.group) {
+                const mvCard = createNode("select", "mcr-mini-select mcr-card-mv");
+                mvCard.title = "单图3D多视角增广烘焙（补齐3D相机侧视+高分五官特写，提升多角度还原准确度）";
+                for (const [val, text] of MULTIVIEW_OPTIONS) mvCard.append(new Option(text, val));
+                mvCard.value = card.multiview_mode || "off";
+                mvCard.addEventListener("change", () => {
+                    card.multiview_mode = mvCard.value;
+                    sync();
+                });
+                head.append(name, groupPick, mvCard, enabled, remove);
+            } else {
+                head.append(name, groupPick, enabled, remove);
+            }
         } else {
             head.append(name, enabled, remove);
         }
@@ -772,7 +1024,8 @@ function createCardsWidget(node, root) {
             input.type = "file";
             input.accept = "image/*";
             input.onchange = () => locked(async () => {
-                if (!input.files.length || (hasMask(card) && !confirm("替换图片会清除这张图的遮罩，继续吗？"))) return;
+                if (!input.files.length) return;
+                if (hasMask(card) && !(await cardConfirmDialog("替换参考图", "替换图片会清除这张图已有的遮罩，确认继续吗？", "确认替换"))) return;
                 card.file = await uploadOne(input.files[0]);
                 card.paint = "";
                 card.layers = undefined;
@@ -793,12 +1046,13 @@ function createCardsWidget(node, root) {
                 : card.subject_selection?.mask ? "主体 · 已绘制蒙版" : "主体 · 整图";
             const controls = createNode("div", "mcr-row");
             const models = [
-                ["auto", "自动推荐"], ["birefnet", "前景抠图 · BiRefNet"], ["clothes", "衣服解析 · SegFormer"],
-                ["sam2", "SAM2 框选精修"], ["rules", "规则识别"],
+                ["auto", "自动（全能模型优先）"],
+                ["grounding_dino", "GroundingDINO + SAM2.1（推荐）"],
+                ["florence2", "Florence-2 + SAM2.1（全能定位）"],
             ].map(([key, title]) => [key, title, backendsKnown && key !== "auto" && !backendsState[key]]);
             const recognizeSubject = async (backend, quality) => {
                 const input = {...card, features: [{name:"角色", weight:1, mode:"paint"}], quality,
-                    part_model: backend === "auto" && backendsState.birefnet ? "birefnet" : backend,
+                    part_model: backend,
                     layers: undefined, paint: "", states: {}, used: {}};
                 await processCard(input, {fallback: backend === "auto"});
                 const mask = input.layers?.["角色"];
@@ -843,6 +1097,7 @@ function createCardsWidget(node, root) {
             color.style.background = paletteFor(card.features.indexOf(feature));
             const input = createNode("input", "mcr-input mcr-feature-name");
             input.value = feature.name;
+            if (feature.description) input.title = `描述词：${feature.description}`;
             input.addEventListener("change", () => {
                 const name = input.value.trim();
                 const previous = feature.name;
@@ -888,10 +1143,15 @@ function createCardsWidget(node, root) {
             features.appendChild(row);
         }
         const actions = createNode("div", "mcr-row");
-        const addFeature = createNode("button", "mcr-mini-btn", "单独编辑特征");
-        addFeature.title = "选择特征";
+            const addFeature = createNode("button", "mcr-mini-btn", "单独编辑特征");
+        addFeature.title = "选择特征与编辑视觉描述";
         addFeature.addEventListener("click", () => featureDialog(card));
-        actions.appendChild(addFeature);
+        const discoverOne = createNode("button", "mcr-mini-btn", "识别特征");
+        discoverOne.type = "button";
+        discoverOne.title = "单独识别这张图片的特征并自动补充描述词";
+        discoverOne.disabled = !card.file;
+        discoverOne.onclick = () => locked(() => discoverAndApplyGroupFeatures("", [card], discoverOne));
+        actions.append(addFeature, discoverOne);
         features.appendChild(actions);
 
         const maskPanel = createNode("div", "mcr-mask-panel");
@@ -948,7 +1208,7 @@ function createCardsWidget(node, root) {
         } else {
             backend.value = "";
         }
-        backend.title = "识别模型：自动=按精度档选择；衣服解析=SegFormer；前景抠图=BiRefNet；SAM2=框提示精修；SCHP=需自带权重";
+        backend.title = "全能识别模型：自动优先使用 GroundingDINO / Florence-2 精准出框 + SAM2.1 像素精修（支持任意自定义特征）";
         backend.addEventListener("change", () => {
             card.part_model = backend.value;
             sync();

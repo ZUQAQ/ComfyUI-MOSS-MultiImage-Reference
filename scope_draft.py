@@ -93,7 +93,7 @@ class MossAutoFeatureScope(io.ComfyNode):
         return io.Schema(
             node_id="MossAutoFeatureScope", display_name="MOSS 自动特征作用域",
             description="从底图定位提示词中的特征，输出局部重绘作用域和可预览的蒙版。",
-            category="MOSS Character",
+            category="MOSS/高级与兼容",
             inputs=[
                 io.Image.Input("draft", display_name="构图底图"),
                 io.String.Input("prompt", default="", multiline=True, display_name="提示词"),

@@ -103,6 +103,15 @@ class MaskTests(unittest.TestCase):
         self.assertEqual(parsed[0]["features"][0]["category"], "角色")
         self.assertEqual(cards.feature_categories(parsed), {"诺姆": "角色"})
 
+    def test_disabled_card_categories_do_not_override_enabled_card(self):
+        parsed = cards.parse_cards(json.dumps([
+            {"slot": 0, "file": "a.png", "enabled": False,
+             "features": [{"name": "诺姆", "weight": 1, "category": "服装"}]},
+            {"slot": 1, "file": "b.png", "enabled": True,
+             "features": [{"name": "诺姆", "weight": 1, "category": "角色"}]},
+        ]))
+        self.assertEqual(cards.feature_categories(parsed), {"诺姆": "角色"})
+
     def test_card_group_round_trip(self):
         parsed = cards.parse_cards(json.dumps([
             {"slot": 0, "file": "a.png", "group": "  主角组  ", "features": [{"name": "脸", "weight": 1}]},

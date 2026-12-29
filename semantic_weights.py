@@ -75,6 +75,19 @@ def _explicit_state(clauses, aliases):
     return None
 
 
+def _custom_aliases(name: str) -> list[str]:
+    cleaned = str(name or "").strip()
+    if not cleaned:
+        return []
+    out = [cleaned]
+    for sep in ("/", ":", "·", "_"):
+        if sep in cleaned:
+            tail = cleaned.rsplit(sep, 1)[-1].strip()
+            if tail and tail not in out:
+                out.append(tail)
+    return out
+
+
 @torch.inference_mode()
 def recommend_weights(clip, prompt, feature_names):
     cache = {}
@@ -82,14 +95,21 @@ def recommend_weights(clip, prompt, feature_names):
     clauses = [c.strip() for c in CLAUSE_SPLIT.split(prompt) if c.strip()]
     cjk = bool(HAS_CJK.search(prompt))
     encode = lambda text: _encode(clip, text, empty_ids, cache)
-    vectors = [encode(c[:512]) for c in clauses[:6]]
+    vectors = [encode(c[:512]) for c in clauses[:16]]
     neutral = encode("街道风景" if cjk else "street scenery") if vectors else None
     result = {}
     for name in dict.fromkeys(feature_names):
-        kind = next((kind for kind, aliases in FEATURE_ALIASES.items()
-                     if name.casefold() in aliases), None)
-        aliases = FEATURE_ALIASES.get(kind, [name])
-        descriptor = next((alias for alias in aliases if bool(HAS_CJK.search(alias)) == cjk), name)
+        custom = _custom_aliases(name)
+        kind = next(
+            (
+                kind
+                for kind, aliases in FEATURE_ALIASES.items()
+                if any(cand.casefold() in aliases for cand in custom)
+            ),
+            None,
+        )
+        aliases = list(dict.fromkeys([*FEATURE_ALIASES.get(kind, []), *custom]))
+        descriptor = next((alias for alias in aliases if bool(HAS_CJK.search(alias)) == cjk), custom[-1] if custom else name)
         difference = encode(descriptor) - neutral if vectors else None
         score = max((float(torch.dot(vector, difference)) for vector in vectors), default=None)
         state = _explicit_state(clauses, aliases)

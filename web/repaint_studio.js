@@ -3,6 +3,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { hideBackingWidget } from "./preset_controls.js";
 import { loadLibraryImage } from "./scope_image_library.js";
+import { getConnectedPresetConfigNode, getPresetConfigSnapshot } from "./preset_manager.js";
 
 const NODE_CLASS = "MossRepaintStudio";
 const STYLESHEET = new URL("./repaint_studio.css", import.meta.url).href;
@@ -18,6 +19,14 @@ const LAYER_COLORS = {
     角色: "#f472b6", 主体: "#f472b6", 脸: "#f87171", 头发: "#60a5fa",
     服装: "#34d399", 帽子: "#fbbf24", 眼镜: "#a78bfa", 鞋: "#fb923c",
     眼睛: "#38bdf8", 嘴: "#fb7185", 背景: "#94a3b8",
+};
+const LAYER_DEFAULT_DEPTHS = {
+    背景: 0.15, 角色: 0.75, 主体: 0.75, 脸: 0.80, 头发: 0.78,
+    服装: 0.70, 帽子: 0.85, 眼镜: 0.88, 鞋: 0.65, 眼睛: 0.82, 嘴: 0.82,
+};
+const defaultDepthFor = (name) => {
+    const tail = String(name || "").split("·").pop().trim();
+    return LAYER_DEFAULT_DEPTHS[name] ?? LAYER_DEFAULT_DEPTHS[tail] ?? 0.5;
 };
 const PALETTE = ["#f472b6", "#60a5fa", "#34d399", "#fbbf24", "#a78bfa", "#fb923c", "#38bdf8", "#fb7185"];
 const TOOLS = [["brush", "画笔"], ["eraser", "橡皮"], ["rect", "矩形"], ["lasso", "套索"]];
@@ -218,12 +227,16 @@ function mountRepaintStudio(node, host) {
     const widthWidget = widget("width");
     const heightWidget = widget("height");
     const prefixWidget = widget("filename_prefix");
-    for (const w of [presetWidget, adapterWidget, baseWidget, scopeWidget, cwWidget, chWidget, prefixWidget]) {
+    const semanticPromptWidget = widget("semantic_prompt");
+    const semanticModeWidget = widget("semantic_weight_mode");
+    const legacyVramWidget = widget("preset_vram_mode");
+    for (const w of [presetWidget, adapterWidget, baseWidget, scopeWidget, cwWidget, chWidget, prefixWidget, semanticPromptWidget, semanticModeWidget, legacyVramWidget]) {
         if (w) hideBackingWidget(w);
     }
     node.__mrsDisposed = false;
 
     const root = dom("div", "mrs-root");
+    root.tabIndex = -1;
     root.setAttribute("role", "region");
     root.setAttribute("aria-label", "MOSS 重绘工作台");
     host.append(root);
@@ -242,15 +255,21 @@ function mountRepaintStudio(node, host) {
     const expandBtn = dom("button", "mrs-btn mrs-expand", "放大画布");
     expandBtn.type = "button";
 
-    // Tools
+    // Top options bar (brush size, undo, clear)
     const tools = dom("div", "mrs-tools");
+    const toolRail = dom("div", "mrs-tool-rail");
+    toolRail.setAttribute("role", "toolbar");
+    toolRail.setAttribute("aria-label", "绘图工具栏");
+    const TOOL_HOTKEYS = { brush: "B", eraser: "E", rect: "R", lasso: "L" };
     const toolButtons = {};
     for (const [key, label] of TOOLS) {
-        const b = dom("button", "mrs-btn mrs-tool", label);
+        const b = dom("button", "mrs-btn mrs-tool mrs-rail-btn");
         b.type = "button";
         b.dataset.tool = key;
+        b.title = `${label} (${TOOL_HOTKEYS[key] || ""})`;
+        b.innerHTML = `<span class="mrs-rail-name">${label}</span><kbd>${TOOL_HOTKEYS[key] || ""}</kbd>`;
         b.setAttribute("aria-pressed", String(key === "brush"));
-        tools.append(b);
+        toolRail.append(b);
         toolButtons[key] = b;
     }
     const brushLabel = dom("label", "mrs-brush");
@@ -262,16 +281,23 @@ function mountRepaintStudio(node, host) {
     brushInput.step = "1";
     brushInput.value = "24";
     brushInput.setAttribute("aria-label", "笔刷大小");
-    const brushVal = dom("span", "mrs-brush-val", "24");
+    const brushVal = dom("span", "mrs-brush-val", "24px");
     brushLabel.append(brushInput, brushVal);
     tools.append(brushLabel);
     const undoBtn = dom("button", "mrs-btn mrs-undo", "撤销");
     undoBtn.type = "button";
+    undoBtn.title = "撤销上一步 (Ctrl+Z)";
     const clearAllBtn = dom("button", "mrs-btn mrs-clearall", "清空全部");
     clearAllBtn.type = "button";
+    const depthViewBtn = dom("button", "mrs-btn mrs-depth-view mrs-rail-btn");
+    depthViewBtn.type = "button";
+    depthViewBtn.setAttribute("aria-pressed", "false");
+    depthViewBtn.title = "预览各图层的空间深度图：近白远黑 (Z)";
+    depthViewBtn.innerHTML = `<span class="mrs-rail-name">景深</span><kbd>Z</kbd>`;
+    toolRail.append(depthViewBtn);
     tools.append(undoBtn, clearAllBtn);
 
-    // Body
+    // Body: Left Tool Rail | Center Checkerboard Canvas | Right Layers & Semantic Dock
     const body = dom("div", "mrs-body");
     const left = dom("div", "mrs-left");
     const wrap = dom("div", "mrs-canvas-wrap");
@@ -284,9 +310,35 @@ function mountRepaintStudio(node, host) {
     wrap.append(canvas);
     const under = dom("div", "mrs-under");
     const baseName = dom("span", "mrs-base-name", "底图：未选择");
-    const hint = dom("span", "mrs-hint", "选中特征后，在底图上涂出要重绘的范围。");
+    const hint = dom("span", "mrs-hint", "B 画笔 · E 橡皮 · R 矩形 · L 套索 · [ / ] 调大小 · Z 景深 · Ctrl+Z 撤销");
     under.append(baseName, hint);
     left.append(wrap, under);
+
+    wrap.addEventListener("pointerdown", () => {
+        try { root.focus({ preventScroll: true }); } catch {}
+    });
+
+    root.addEventListener("keydown", ev => {
+        if (ev.target && ["INPUT", "TEXTAREA", "SELECT"].includes(ev.target.tagName)) return;
+        const k = ev.key.toLowerCase();
+        if ((ev.ctrlKey || ev.metaKey) && k === "z") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            undoBtn.click();
+            return;
+        }
+        if (k === "b") { ev.stopPropagation(); toolButtons.brush?.click(); }
+        else if (k === "e") { ev.stopPropagation(); toolButtons.eraser?.click(); }
+        else if (k === "r") { ev.stopPropagation(); toolButtons.rect?.click(); }
+        else if (k === "l") { ev.stopPropagation(); toolButtons.lasso?.click(); }
+        else if (k === "z" && !ev.ctrlKey && !ev.metaKey) { ev.stopPropagation(); depthViewBtn.click(); }
+        else if (ev.key === "[" || ev.key === "]") {
+            ev.stopPropagation();
+            const next = clampNumber(Number(brushInput.value) + (ev.key === "]" ? 6 : -6), 4, 96, 24);
+            brushInput.value = String(next);
+            brushInput.dispatchEvent(new Event("input"));
+        }
+    });
 
     const side = dom("div", "mrs-side");
     const baseButtons = dom("div", "mrs-btnrow");
@@ -310,8 +362,60 @@ function mountRepaintStudio(node, host) {
     const layersBox = dom("div", "mrs-layers");
     layersBox.setAttribute("role", "group");
     layersBox.setAttribute("aria-label", "重绘特征图层");
-    side.append(layersBox, dom("div", "mrs-note", "噪声 0 跟随底图，1 在选区内重新生成。"), advanced);
-    body.append(left, side);
+
+    // Direct Semantic Repaint box — supports (特征名) syntax without requiring painted mask
+    const semanticBox = dom("div", "mrs-semantic");
+    semanticBox.append(dom("div", "mrs-side-title", "语义重绘（无需选区，用 (特征名) 引入特征）"));
+    const semanticInput = document.createElement("textarea");
+    semanticInput.className = "mrs-semantic-input";
+    semanticInput.rows = 3;
+    semanticInput.placeholder = "直接输入重绘指令，例如：让(可莉)穿上红色夹克站在夕阳海边（点击下方芯片插入特征）";
+    semanticInput.setAttribute("aria-label", "语义重绘提示词");
+    semanticInput.value = semanticPromptWidget?.value || "";
+    semanticInput.addEventListener("input", () => {
+        if (semanticPromptWidget) {
+            semanticPromptWidget.value = semanticInput.value;
+            semanticPromptWidget.callback?.(semanticPromptWidget.value);
+        }
+    });
+    semanticInput.addEventListener("keydown", ev => ev.stopPropagation());
+    const semanticChips = dom("div", "mrs-feat-chips");
+    semanticChips.setAttribute("aria-label", "点击插入特征到语义提示词");
+    function insertFeatureToken(featName) {
+        const token = `(${featName})`;
+        const start = semanticInput.selectionStart ?? semanticInput.value.length;
+        const end = semanticInput.selectionEnd ?? start;
+        const cur = semanticInput.value;
+        semanticInput.value = cur.slice(0, start) + token + cur.slice(end);
+        const nextPos = start + token.length;
+        semanticInput.focus();
+        semanticInput.setSelectionRange?.(nextPos, nextPos);
+        semanticInput.dispatchEvent(new Event("input"));
+    }
+    const semanticRow = dom("div", "mrs-btnrow");
+    const autoScopeBtn = dom("button", "mrs-btn mrs-auto-scope", "按语义自动选区");
+    autoScopeBtn.type = "button";
+    autoScopeBtn.title = "可选：若只想局部重绘，可自动识别底图部位并画到图层上";
+    const semanticModeSelect = dom("select");
+    semanticModeSelect.className = "mrs-semantic-mode";
+    semanticModeSelect.setAttribute("aria-label", "语义权重策略");
+    for (const optVal of ["自动语义调权", "仅按图层权重"]) {
+        const o = document.createElement("option");
+        o.value = optVal; o.textContent = optVal;
+        semanticModeSelect.append(o);
+    }
+    semanticModeSelect.value = semanticModeWidget?.value || "自动语义调权";
+    semanticModeSelect.addEventListener("change", () => {
+        if (semanticModeWidget) {
+            semanticModeWidget.value = semanticModeSelect.value;
+            semanticModeWidget.callback?.(semanticModeWidget.value);
+        }
+    });
+    semanticRow.append(autoScopeBtn, semanticModeSelect);
+    semanticBox.append(semanticInput, semanticChips, semanticRow);
+
+    side.append(semanticBox, layersBox, dom("div", "mrs-note", "直接填语义即可整图重绘，用 (特征名) 引入预设特征；如需限定局部范围再在画布涂抹选区。"), advanced);
+    body.append(toolRail, left, side);
 
     const status = dom("div", "mrs-status", "请选择底图，并涂抹要重绘的区域。");
     status.setAttribute("role", "status");
@@ -345,6 +449,7 @@ function mountRepaintStudio(node, host) {
         baseImg: null, baseKey: "", baseRequest: 0,
         features: [], prompts: {},
         active: null, tool: "brush", brush: 24,
+        depthView: false,
         layers: new Map(),
         undo: [],
         drag: null,
@@ -367,7 +472,7 @@ function mountRepaintStudio(node, host) {
             const color = LAYER_COLORS[name] || PALETTE[state.layers.size % PALETTE.length];
             state.layers.set(name, {
                 name, canvas: c, ctx: c.getContext("2d", { willReadFrequently: true }),
-                color, enabled: true, strength: 1.0, noise: 0.0,
+                color, enabled: true, strength: 1.0, noise: 0.0, depth: defaultDepthFor(name),
             });
         }
         return state.layers.get(name);
@@ -407,30 +512,40 @@ function mountRepaintStudio(node, host) {
         ctx.clearRect(0, 0, w, h);
         ctx.fillStyle = "#151619";
         ctx.fillRect(0, 0, w, h);
-        if (state.baseImg) {
+        if (state.depthView) {
+            ctx.fillStyle = "#080808";
+            ctx.fillRect(0, 0, w, h);
+        } else if (state.baseImg) {
             ctx.drawImage(state.baseImg, 0, 0, w, h);
         } else {
             ctx.fillStyle = "#7c8595";
             ctx.font = "16px system-ui, sans-serif";
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
-    ctx.fillText("请选择底图：点击「选择底图」或上传", w / 2, h / 2);
+            ctx.fillText("请选择底图：点击「选择底图」或上传", w / 2, h / 2);
             ctx.textAlign = "start";
             ctx.textBaseline = "alphabetic";
         }
         state.scratch.width = w; state.scratch.height = h;
-        for (const name of state.features) {
-            const layer = state.layers.get(name);
-            if (!layer || !layer.enabled || layer.strength <= 0) continue;
-            if (!hasInk(layer)) continue;
+        const ordered = [...state.features]
+            .map(name => ({ name, layer: state.layers.get(name) }))
+            .filter(({ layer }) => layer && hasInk(layer))
+            .sort((a, b) => (a.layer.depth ?? 0.5) - (b.layer.depth ?? 0.5));
+        for (const { name, layer } of ordered) {
+            if (!state.depthView && (!layer.enabled || layer.strength <= 0)) continue;
             scratchCtx.clearRect(0, 0, w, h);
             scratchCtx.globalCompositeOperation = "source-over";
             scratchCtx.drawImage(layer.canvas, 0, 0);
             scratchCtx.globalCompositeOperation = "source-in";
-            scratchCtx.fillStyle = layer.color;
+            if (state.depthView) {
+                const gray = Math.round(clampNumber(layer.depth ?? 0.5, 0, 1, 0.5) * 255);
+                scratchCtx.fillStyle = `rgb(${gray},${gray},${gray})`;
+            } else {
+                scratchCtx.fillStyle = layer.color;
+            }
             scratchCtx.fillRect(0, 0, w, h);
             scratchCtx.globalCompositeOperation = "source-over";
-            ctx.globalAlpha = name === state.active ? 0.55 : 0.42;
+            ctx.globalAlpha = state.depthView ? (layer.enabled ? 1.0 : 0.65) : (name === state.active ? 0.55 : 0.42);
             ctx.drawImage(state.scratch, 0, 0);
             ctx.globalAlpha = 1;
         }
@@ -488,6 +603,7 @@ function mountRepaintStudio(node, host) {
                 enabled: !!layer.enabled,
                 strength: Math.round(clampNumber(layer.strength, 0, 2, 1) * 100) / 100,
                 noise: Math.round(clampNumber(layer.noise, 0, 1, 0) * 100) / 100,
+                depth: Math.round(clampNumber(layer.depth, 0, 1, defaultDepthFor(name)) * 100) / 100,
             });
         }
         scopeWidget.value = JSON.stringify(rows);
@@ -496,6 +612,14 @@ function mountRepaintStudio(node, host) {
 
     function renderSide() {
         layersBox.innerHTML = "";
+        semanticChips.replaceChildren();
+        for (const name of state.features) {
+            const chip = dom("button", "mrs-btn mrs-feat-chip", `+(${name})`);
+            chip.type = "button";
+            chip.title = `点击在语义提示词中插入 (${name})`;
+            chip.addEventListener("click", () => insertFeatureToken(name));
+            semanticChips.append(chip);
+        }
         if (!state.features.length) {
             const e = dom("div", "mrs-note", "没有可用特征：请先选择已保存的角色预设。");
             layersBox.append(e);
@@ -538,7 +662,16 @@ function mountRepaintStudio(node, host) {
             nz.title = "该特征的起始噪声 (0-1)：0 保留底图，1 完全不用底图生成特征";
             nz.setAttribute("aria-label", `${name} 噪声`);
             nzLabel.append(nz);
-            params.append(stLabel, nzLabel);
+            const dpLabel = dom("label", "mrs-param", "深度");
+            const dp = document.createElement("input");
+            dp.type = "number";
+            dp.className = "mrs-depth";
+            dp.min = "0"; dp.max = "1"; dp.step = "0.05";
+            dp.value = String(layer.depth ?? defaultDepthFor(name));
+            dp.title = "空间深度 (0=远景, 1=近景)：高深度前景遮挡低深度背景；取消启用的高深度已涂选层会自动锁死前景像素";
+            dp.setAttribute("aria-label", `${name} 深度`);
+            dpLabel.append(dp);
+            params.append(stLabel, nzLabel, dpLabel);
             row.append(top, params);
             const activate = () => {
                 if (state.active === name) return;
@@ -547,7 +680,7 @@ function mountRepaintStudio(node, host) {
                 redraw();
             };
             row.addEventListener("click", (ev) => {
-                if (ev.target === cb || ev.target === st || ev.target === nz) return;
+                if (ev.target === cb || ev.target === st || ev.target === nz || ev.target === dp) return;
                 if (ev.target.closest?.(".mrs-param")) return;
                 activate();
             });
@@ -569,6 +702,11 @@ function mountRepaintStudio(node, host) {
             nz.addEventListener("change", () => {
                 layer.noise = clampNumber(nz.value, 0, 1, 0);
                 nz.value = String(layer.noise);
+                saveLayers(); redraw();
+            });
+            dp.addEventListener("change", () => {
+                layer.depth = clampNumber(dp.value, 0, 1, defaultDepthFor(name));
+                dp.value = String(layer.depth);
                 saveLayers(); redraw();
             });
             layersBox.append(row);
@@ -618,8 +756,45 @@ function mountRepaintStudio(node, host) {
         if (!feats.length) setStatus(`预设「${name}」没有可用特征。`, "error");
     }
 
+    async function syncConnectedPresetConfig() {
+        const manager = getConnectedPresetConfigNode(node, "preset_config");
+        if (!manager) {
+            presetSelect.disabled = false;
+            return false;
+        }
+        const snap = getPresetConfigSnapshot(manager);
+        let items = snap?.items || [];
+        if (!items.length && snap?.name) {
+            try {
+                const resp = await api.fetchApi("/moss_character/presets/config", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "load", name: snap.name }),
+                });
+                if (resp.ok) {
+                    const data = await resp.json();
+                    items = data?.config?.items || [];
+                }
+            } catch { /* ignore */ }
+        }
+        const feats = items.map(i => String(i.alias || i.feature)).filter(Boolean).slice(0, MAX_LAYERS);
+        state.features = feats;
+        applyPresetToLayers(feats);
+        presetSelect.innerHTML = "";
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = `预设配置 · ${snap?.name || "未命名"}`;
+        presetSelect.append(opt);
+        presetSelect.disabled = true;
+        renderSide();
+        saveLayers();
+        redraw();
+        return true;
+    }
+
     async function refreshPresets({ selectFirst = false } = {}) {
         try {
+            if (await syncConnectedPresetConfig()) return;
             const previous = presetSelect.value || presetWidget?.value || "";
             const resp = await api.fetchApi("/moss_character/preset_details?preset=" + encodeURIComponent(previous || ""));
             const data = await resp.json().catch(() => ({}));
@@ -648,6 +823,7 @@ function mountRepaintStudio(node, host) {
             layer.enabled = row.enabled !== false;
             layer.strength = clampNumber(row.strength, 0, 2, 1);
             layer.noise = clampNumber(row.noise, 0, 1, 0);
+            layer.depth = clampNumber(row.depth, 0, 1, defaultDepthFor(name));
             if (row.png) {
                 try {
                     const img = await loadDataImage("data:image/png;base64," + row.png);
@@ -696,9 +872,56 @@ function mountRepaintStudio(node, host) {
         return img;
     }
 
+    function repaintConfirmDialog(messageText) {
+        return new Promise(resolve => {
+            const dlg = document.createElement("dialog");
+            dlg.className = "mrs-dialog";
+            dlg.style.padding = "14px 16px";
+            dlg.style.borderRadius = "8px";
+            dlg.style.border = "1px solid rgba(255,255,255,0.16)";
+            dlg.style.background = "#1e2024";
+            dlg.style.color = "#e6e8ec";
+            dlg.style.maxWidth = "380px";
+            dlg.addEventListener("keydown", e => e.stopPropagation());
+            const p = document.createElement("p");
+            p.textContent = messageText;
+            p.style.margin = "0 0 12px";
+            p.style.fontSize = "12.5px";
+            const actions = document.createElement("div");
+            actions.style.display = "flex";
+            actions.style.justifyContent = "flex-end";
+            actions.style.gap = "8px";
+            const cancelBtn = document.createElement("button");
+            cancelBtn.type = "button";
+            cancelBtn.className = "mrs-btn";
+            cancelBtn.textContent = "取消";
+            const okBtn = document.createElement("button");
+            okBtn.type = "button";
+            okBtn.className = "mrs-btn mrs-primary";
+            okBtn.textContent = "确认切换";
+            let settled = false;
+            const finish = val => {
+                if (settled) return;
+                settled = true;
+                dlg.close();
+                resolve(val);
+            };
+            cancelBtn.onclick = () => finish(false);
+            okBtn.onclick = () => finish(true);
+            dlg.addEventListener("close", () => {
+                if (!settled) { settled = true; resolve(false); }
+                dlg.remove();
+            }, { once: true });
+            actions.append(cancelBtn, okBtn);
+            dlg.append(p, actions);
+            document.body.append(dlg);
+            dlg.showModal();
+        });
+    }
+
     async function useGeneratedImage(key) {
         if (state.baseKey === key && state.baseImg) return true;
-        if ([...state.layers.values()].some(hasInk) && !window.confirm("换成最近成图会清空当前涂选。要继续吗？")) {
+        if ([...state.layers.values()].some(hasInk) && !(await repaintConfirmDialog("换成最近成图会清空当前涂选。要继续吗？"))) {
             return false;
         }
         if (!await loadBaseKey(key)) return false;
@@ -887,12 +1110,59 @@ function mountRepaintStudio(node, host) {
         brushVal.textContent = String(Math.round(state.brush));
     });
     undoBtn.addEventListener("click", () => { undo(); });
+    depthViewBtn.addEventListener("click", () => {
+        state.depthView = !state.depthView;
+        depthViewBtn.setAttribute("aria-pressed", String(state.depthView));
+        redraw();
+    });
     clearAllBtn.addEventListener("click", () => {
         for (const layer of state.layers.values()) {
             if (hasInk(layer)) pushUndo(layer);
             layer.ctx.clearRect(0, 0, layer.canvas.width, layer.canvas.height);
         }
         saveLayers(); redraw();
+    });
+    autoScopeBtn.addEventListener("click", async () => {
+        const promptText = semanticInput.value.trim();
+        if (!state.baseKey) { setStatus("请先选择底图，再按语义自动选区。", "error"); return; }
+        if (!promptText) { setStatus("请先输入语义重绘提示词（例如：把服装换成红色夹克）。", "error"); return; }
+        autoScopeBtn.disabled = true;
+        setStatus("正在按语义提示词自动识别底图区域…");
+        try {
+            const resp = await api.fetchApi("/moss_character/scope_layers", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ file: state.baseKey, prompt: promptText, allowed: state.features }),
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok) throw new Error(data?.error || `自动选区失败（HTTP ${resp.status}）`);
+            const generated = data?.layers || {};
+            const applied = [];
+            for (const [name, png] of Object.entries(generated)) {
+                if (!png || !state.features.includes(name)) continue;
+                const layer = ensureLayer(name);
+                pushUndo(layer);
+                const img = await loadDataImage("data:image/png;base64," + png);
+                layer.ctx.clearRect(0, 0, layer.canvas.width, layer.canvas.height);
+                layer.ctx.drawImage(img, 0, 0, layer.canvas.width, layer.canvas.height);
+                layer.enabled = true;
+                applied.push(name);
+            }
+            if (applied.length) {
+                state.active = applied[0];
+                saveLayers();
+                renderSide();
+                redraw();
+                setStatus(`已按语义自动选区：${applied.join("、")}（可用画笔/橡皮继续微调）`, "ok");
+            } else {
+                const errs = Object.values(data?.errors || {}).join("；");
+                setStatus(errs || "未能从底图自动定位对应区域，请手绘涂选。", "error");
+            }
+        } catch (err) {
+            setStatus(err?.message || "自动选区失败", "error");
+        } finally {
+            autoScopeBtn.disabled = false;
+        }
     });
     pickBtn.addEventListener("click", () => openImageLibrary("output", async (key) => {
         await loadBaseKey(key);
@@ -964,6 +1234,8 @@ function mountRepaintStudio(node, host) {
         baseName.title = "";
         state.baseKey = "";
         redraw();
+        if (semanticPromptWidget) semanticInput.value = semanticPromptWidget.value || "";
+        if (semanticModeWidget) semanticModeSelect.value = semanticModeWidget.value || "自动语义调权";
         const savedPreset = presetWidget?.value || "";
         try {
             await refreshPresets({ selectFirst: true });
@@ -1006,7 +1278,8 @@ function mountRepaintStudio(node, host) {
         }
     }
 
-    const studio = { restoreFromWidgets, handleOutput, useGeneratedImage, refreshLatestImage, dispose: () => drawingDialog?.close() };
+    const studio = { restoreFromWidgets, handleOutput, useGeneratedImage, refreshLatestImage, syncConnectedPresetConfig, dispose: () => drawingDialog?.close() };
+    node.__mossOnPresetConfigChanged = () => studio.syncConnectedPresetConfig();
     restoreFromWidgets();
     return studio;
 }

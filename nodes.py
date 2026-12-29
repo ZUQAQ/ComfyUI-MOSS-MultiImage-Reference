@@ -51,7 +51,7 @@ def _existing(folder: Path, name: str) -> Path:
 
 
 class PreviewFeatureTokens:
-    CATEGORY = "MOSS Character"
+    CATEGORY = "MOSS/高级与兼容"
     RETURN_TYPES = ("IMAGE", "MASK", "STRING")
     RETURN_NAMES = ("overlay", "selected_pixels", "summary")
     FUNCTION = "preview"
@@ -80,7 +80,7 @@ class PreviewFeatureTokens:
 
 
 class BakeCharacterPreset:
-    CATEGORY = "MOSS Character"
+    CATEGORY = "MOSS/高级与兼容"
     RETURN_TYPES = ()
     FUNCTION = "bake"
     OUTPUT_NODE = True
@@ -124,7 +124,7 @@ class BakeCharacterPreset:
 
 
 class LoadCharacterPreset:
-    CATEGORY = "MOSS Character"
+    CATEGORY = "MOSS/高级与兼容"
     RETURN_TYPES = ("MODEL", "STRING")
     RETURN_NAMES = ("model", "features")
     FUNCTION = "apply"

@@ -65,7 +65,7 @@ def plan_append(previous: CharacterPreset | None, prepared: tuple[PreparedImage,
 
 def update_preset(path: Path, create: bool, model, vae, verified_model, sources,
                   token_budget: int | None = None, per_image: int | None = None, *, persist: bool = True,
-                  lazy_kv: bool = False):
+                  lazy_kv: bool = False, low_vram_model: bool = False):
     """Preserve old K/V and indices. Encode only newly selected source regions."""
     dm, adapter, identity = verified_model
     with _UPDATE_LOCK:
@@ -100,7 +100,10 @@ def update_preset(path: Path, create: bool, model, vae, verified_model, sources,
                     )
         if pending:
             budget = per_image * len(pending) if per_image else (token_budget - count)
-            new = bake_prepared(model, vae, pending, budget, (dm, adapter, identity))
+            if low_vram_model:
+                new = bake_prepared(model, vae, pending, budget, (dm, adapter, identity), low_vram_model=True)
+            else:
+                new = bake_prepared(model, vae, pending, budget, (dm, adapter, identity))
             appended = tuple(
                 replace(source, indices=source.indices + count, source_id=source_id)
                 for source, source_id in zip(new.sources, pending_ids, strict=True)

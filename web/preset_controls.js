@@ -15,6 +15,130 @@ export function hideBackingWidget(widget) {
   for (const element of [widget.inputEl, widget.element]) if (element?.style) element.style.display = "none";
 }
 
+export function setWidgetHidden(widget, hidden) {
+  if (!widget) return;
+  if (!widget.__mossOrigType && widget.type !== "hidden") {
+    widget.__mossOrigType = widget.type;
+    widget.__mossOrigComputeSize = widget.computeSize;
+    widget.__mossOrigComputeLayoutSize = widget.computeLayoutSize;
+  }
+  if (hidden) {
+    hideBackingWidget(widget);
+  } else if (widget.__mossOrigType) {
+    widget.type = widget.__mossOrigType;
+    if (widget.__mossOrigComputeSize) widget.computeSize = widget.__mossOrigComputeSize;
+    else delete widget.computeSize;
+    if (widget.__mossOrigComputeLayoutSize) widget.computeLayoutSize = widget.__mossOrigComputeLayoutSize;
+    else delete widget.computeLayoutSize;
+    for (const element of [widget.inputEl, widget.element]) if (element?.style) element.style.display = "";
+  }
+}
+
+export function isInputConnected(node, inputName, expectedClass = null) {
+  if (!node?.graph) return false;
+  const slot = node.inputs?.findIndex(input => input.name === inputName) ?? -1;
+  if (slot < 0) return false;
+  try {
+    const upstream = node.getInputNode?.(slot);
+    if (!upstream) return false;
+    return expectedClass ? upstream.comfyClass === expectedClass : true;
+  } catch {
+    return false;
+  }
+}
+
+export function ensurePromptInputSlot(node) {
+  if (!node) return -1;
+  const existing = node.inputs?.findIndex(input => input.name === "prompt") ?? -1;
+  if (existing >= 0) {
+    const input = node.inputs[existing];
+    if (!input.widget) input.widget = { name: "prompt" };
+    if (!input.localized_name) input.localized_name = "正向提示词";
+    return existing;
+  }
+  if (typeof node.addInput !== "function") return -1;
+  node.addInput("prompt", "STRING", {
+    widget: { name: "prompt" },
+    localized_name: "正向提示词",
+  });
+  return (node.inputs?.length ?? 1) - 1;
+}
+
+export function extractPromptToTextNode(node) {
+  if (!node?.graph) return null;
+  const slot = ensurePromptInputSlot(node);
+  if (slot < 0) return null;
+  try {
+    const existing = node.getInputNode?.(slot);
+    if (existing) {
+      app.canvas?.selectNode?.(existing, false);
+      return existing;
+    }
+  } catch { /* ignore */ }
+  const LG = globalThis.LiteGraph;
+  if (!LG?.createNode) return null;
+  const nodeType = LG.registered_node_types?.PrimitiveStringMultiline
+    ? "PrimitiveStringMultiline"
+    : LG.registered_node_types?.PrimitiveNode
+      ? "PrimitiveNode"
+      : null;
+  if (!nodeType) return null;
+  const textNode = LG.createNode(nodeType);
+  if (!textNode) return null;
+  textNode.title = "正向提示词";
+  const baseX = Number(node.pos?.[0] ?? 420);
+  const baseY = Number(node.pos?.[1] ?? 100);
+  textNode.pos = [Math.max(20, baseX - 360), baseY];
+  textNode.size = [330, 180];
+  node.graph.add(textNode);
+  const promptWidget = node.widgets?.find(w => w.name === "prompt");
+  const currentText = String(promptWidget?.value ?? "");
+  const valueWidget = textNode.widgets?.find(w => w.name === "value") || textNode.widgets?.[0];
+  if (valueWidget) {
+    valueWidget.value = currentText;
+    valueWidget.callback?.(currentText);
+  }
+  textNode.connect(0, node, slot);
+  node.graph.change?.();
+  node.setDirtyCanvas?.(true, true);
+  textNode.setDirtyCanvas?.(true, true);
+  return textNode;
+}
+
+export function reattachPromptInline(node) {
+  if (!node?.graph) return false;
+  const slot = node.inputs?.findIndex(input => input.name === "prompt") ?? -1;
+  if (slot < 0) return false;
+  try {
+    const upstream = node.getInputNode?.(slot);
+    if (upstream) {
+      const valWidget = upstream.widgets?.find(w => w.name === "value") || upstream.widgets?.[0];
+      const promptWidget = node.widgets?.find(w => w.name === "prompt");
+      if (promptWidget && valWidget && typeof valWidget.value === "string") {
+        promptWidget.value = valWidget.value;
+        promptWidget.callback?.(promptWidget.value);
+      }
+    }
+  } catch { /* ignore */ }
+  node.disconnectInput?.(slot);
+  node.graph.change?.();
+  node.setDirtyCanvas?.(true, true);
+  return true;
+}
+
+const SIMPLE_HIDDEN_WIDGETS = [
+  "negative_prompt",
+  "sampler",
+  "scheduler",
+  "skip_layer",
+  "strength",
+  "fidelity",
+  "token_per_image",
+  "use_reference_temp",
+  "semantic_weight_mode",
+  "save_to_character_dir",
+];
+
 // Widget order of the current node: LoRA and 参考图 are sockets, cards moved to their own node.
 const MAIN_WIDGETS = [
   "preset", "new_name", "adapter", "prompt", "negative_prompt",
@@ -216,7 +340,25 @@ export function presetControls(node, { button, el, label, loadJson }) {
     r.append(title, label("启用", toggle), slider, label("强度", number), prompt);
     return r;
   }
+  function generationControlConnected() {
+    if (!node?.graph) return false;
+    const slot = node.inputs?.findIndex(input => input.name === "generation_control") ?? -1;
+    if (slot < 0) return false;
+    try {
+      return node.getInputNode?.(slot)?.comfyClass === "MossGenerationControl";
+    } catch {
+      return false;
+    }
+  }
+
   function render() {
+    if (generationControlConnected()) {
+      heading.textContent = "本次生图使用的特征（由「生成控制」统一管理）";
+      status.textContent = "启用开关与权重已统一移至「生成控制」节点";
+      rows.replaceChildren();
+      area.open = false;
+      return;
+    }
     if (!info) {
       rows.replaceChildren();
       heading.textContent = "本次生图使用的特征";
@@ -318,6 +460,18 @@ export function presetControls(node, { button, el, label, loadJson }) {
     api.removeEventListener("execution_error", onExecutionError);
     return onRemoved?.apply(this, args);
   };
+  const onConnectionsChange = node.onConnectionsChange;
+  node.onConnectionsChange = function (...args) {
+    const result = onConnectionsChange?.apply(this, args);
+    setTimeout(() => render(), 0);
+    return result;
+  };
+  const onConfigure = node.onConfigure;
+  node.onConfigure = function (...args) {
+    const result = onConfigure?.apply(this, args);
+    setTimeout(() => render(), 50);
+    return result;
+  };
   node.__mossRefreshFeaturePanel = () => { sync(); return request(); };
   return { element: area, sync };
 }
@@ -330,22 +484,82 @@ export function presetToolbar(node, { button, el, label }) {
   const adapter = widget("adapter");
   const warmup = widget("warmup");
   const mode = widget("project_mode");
+  const promptWidget = widget("prompt");
+  const legacyVram = widget("preset_vram_mode");
+  const rtx50Widget = widget("rtx50_accel");
   const area = el("div", "mcr-toolbar");
   if (!picker || !newName || !adapter) return { element: area, sync() {} };
-  for (const item of [picker, newName, adapter, warmup, mode]) hideBackingWidget(item);
+  for (const item of [picker, newName, adapter, warmup, mode, promptWidget, legacyVram, rtx50Widget]) hideBackingWidget(item);
 
   const change = () => {
     node.graph?.change?.();
     node.setDirtyCanvas(true, true);
   };
   const first = el("div", "mcr-toolbar-row");
+  const managedBadge = el("div", "mcr-managed-badge", "预设配置：已由「MOSS 预设管理」统一接管");
+  managedBadge.hidden = true;
   const modeRow = el("div", "mcr-toolbar-row mcr-mode-row");
   modeRow.append(el("span", "mcr-toolbar-label", "模式"));
   const modeSimple = button("简易模式", () => setMode(SIMPLE_MODE));
   const modeExperimental = button("实验模式", () => setMode(EXPERIMENTAL_MODE));
   modeSimple.classList.add("mcr-mode-btn");
   modeExperimental.classList.add("mcr-mode-btn");
-  modeRow.append(modeSimple, modeExperimental);
+  const rtx50Btn = button("50系加速优化：关", () => {
+    const w = widget("rtx50_accel");
+    if (!w) {
+      status.textContent = "请先重启一次 ComfyUI 以加载「50系加速优化」新参数。";
+      return;
+    }
+    w.value = !Boolean(w.value);
+    try { w.callback?.(w.value); } catch {}
+    change();
+    sync();
+    status.textContent = w.value
+      ? "已开启「50系加速优化」（Blackwell Tensor Core + SageAttention 2 自动接管）。"
+      : "已关闭「50系加速优化」。";
+  });
+  rtx50Btn.classList.add("mcr-mode-btn");
+  rtx50Btn.title = "RTX 50 系 Blackwell Tensor Core + SageAttention 2 加速（未装 sageattention 时自动安全回退）";
+  modeRow.append(modeSimple, modeExperimental, rtx50Btn);
+
+  const promptBox = el("div", "mcr-prompt-box");
+  const promptHeader = el("div", "mcr-prompt-header");
+  const promptTitle = el("span", "mcr-toolbar-label", "生图提示词");
+  const promptLinkedHint = el("span", "mcr-prompt-linked", "已接入外部文本节点");
+  promptLinkedHint.hidden = true;
+  const detachPromptBtn = button("拉出文本节点", () => {
+    const created = extractPromptToTextNode(node);
+    if (!created) status.textContent = "无法创建独立文本节点（未找到 PrimitiveStringMultiline）。";
+    sync();
+  });
+  detachPromptBtn.classList.add("mcr-prompt-detach");
+  detachPromptBtn.title = "将正向提示词拆出为独立多行文本节点并自动连线，也可直接从左侧「正向提示词」端口拖线";
+  const reattachPromptBtn = button("收回节点内", () => {
+    reattachPromptInline(node);
+    sync();
+  });
+  reattachPromptBtn.classList.add("mcr-prompt-detach");
+  reattachPromptBtn.hidden = true;
+  reattachPromptBtn.title = "断开外部连线并将文本收回此节点内编辑";
+  const promptHeaderActions = el("span", "mcr-prompt-actions");
+  promptHeaderActions.append(promptLinkedHint, detachPromptBtn, reattachPromptBtn);
+  promptHeader.append(promptTitle, promptHeaderActions);
+  const promptInput = el("textarea", "mcr-prompt-input");
+  promptInput.rows = 4;
+  promptInput.placeholder = "描述你想生成的画面、服装、动作、场景与光影…";
+  promptInput.setAttribute("aria-label", "生图提示词");
+  if (promptWidget) {
+    promptInput.value = promptWidget.value ?? "";
+    promptInput.addEventListener("input", () => {
+      promptWidget.value = promptInput.value;
+      promptWidget.callback?.(promptWidget.value);
+      change();
+    });
+  }
+  promptInput.addEventListener("keydown", event => event.stopPropagation());
+  promptBox.append(promptHeader, promptInput);
+  promptBox.hidden = !promptWidget;
+
   const presetSelect = el("select", "mcr-toolbar-select");
   presetSelect.setAttribute("aria-label", "预设");
   const adapterSelect = el("select", "mcr-toolbar-select");
@@ -375,19 +589,52 @@ export function presetToolbar(node, { button, el, label }) {
     const current = picker.value;
     const names = (picker.options?.values ?? []).filter(item => item !== NEW);
     if (current && current !== NEW && !names.includes(current)) names.push(current);
+    const presetManaged = isInputConnected(node, "preset_config", "MossPresetManager");
+    const gcConnected = isInputConnected(node, "generation_control", "MossGenerationControl");
+    const promptExternallyLinked = isInputConnected(node, "prompt");
     rename.disabled = details.disabled = warm.disabled = current === NEW;
     describe.disabled = current === NEW;
     const repaintNode = node.properties?.moss_region === "repaint";
-    warm.style.display = (isSimple(node) || repaintNode || current === NEW) ? "none" : "";
-    describe.style.display = repaintNode ? "none" : "";
+    const simple = isSimple(node);
+    first.style.display = presetManaged ? "none" : "";
+    managedBadge.hidden = !presetManaged;
+    rename.style.display = presetManaged ? "none" : "";
+    details.style.display = presetManaged ? "none" : "";
+    warm.style.display = (simple || repaintNode || current === NEW || presetManaged) ? "none" : "";
+    describe.style.display = (repaintNode || presetManaged) ? "none" : "";
     create.style.display = repaintNode ? "none" : "";
     modeRow.style.display = repaintNode ? "none" : "";
     warm.textContent = "添加特征到当前预设";
-    const simple = isSimple(node);
     modeSimple.classList.toggle("is-active", simple);
     modeExperimental.classList.toggle("is-active", !simple);
     modeSimple.setAttribute("aria-pressed", simple ? "true" : "false");
     modeExperimental.setAttribute("aria-pressed", simple ? "false" : "true");
+    const rtx50W = widget("rtx50_accel");
+    const rtx50On = Boolean(rtx50W?.value);
+    rtx50Btn.textContent = rtx50On ? "50系加速：开" : "50系加速：关";
+    rtx50Btn.classList.toggle("is-active", rtx50On);
+    rtx50Btn.setAttribute("aria-pressed", rtx50On ? "true" : "false");
+
+    if (promptWidget) {
+      promptLinkedHint.hidden = !promptExternallyLinked;
+      detachPromptBtn.hidden = promptExternallyLinked;
+      reattachPromptBtn.hidden = !promptExternallyLinked;
+      promptInput.hidden = promptExternallyLinked;
+      promptInput.disabled = promptExternallyLinked;
+      if (!promptExternallyLinked && document.activeElement !== promptInput && promptInput.value !== (promptWidget.value ?? "")) {
+        promptInput.value = promptWidget.value ?? "";
+      }
+    }
+
+    for (const name of SIMPLE_HIDDEN_WIDGETS) {
+      const item = widget(name);
+      if (!item) continue;
+      const hideByUpstream =
+        (name === "semantic_weight_mode" && gcConnected) ||
+        (name === "save_to_character_dir" && presetManaged);
+      setWidgetHidden(item, simple || hideByUpstream);
+    }
+
     fill(presetSelect, names, names.includes(current) ? current : undefined);
     if (current === NEW) {
       const option = el("option", "", `新建：${(newName.value || "未命名").trim()}`);
@@ -469,9 +716,87 @@ export function presetToolbar(node, { button, el, label }) {
       .catch(() => {});
   }
 
+  function safeGetInputNode(slot) {
+    if (!node?.graph || slot < 0) return null;
+    try {
+      return node.getInputNode?.(slot) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function modalConfirm(titleText, messageText, confirmText = "确认") {
+    return new Promise(resolve => {
+      const dialog = el("dialog", "mcr-dialog");
+      dialog.addEventListener("keydown", event => event.stopPropagation());
+      dialog.append(
+        el("h3", "", titleText),
+        el("p", "mcr-dialog-note", messageText),
+      );
+      const actions = el("div", "mcr-dialog-actions");
+      const cancelBtn = button("取消", () => finish(false));
+      const okBtn = button(confirmText, () => finish(true), "mcr-primary");
+      let settled = false;
+      function finish(val) {
+        if (settled) return;
+        settled = true;
+        dialog.close();
+        resolve(val);
+      }
+      dialog.addEventListener("close", () => {
+        if (!settled) { settled = true; resolve(false); }
+        dialog.remove();
+      }, { once: true });
+      actions.append(cancelBtn, okBtn);
+      dialog.append(actions);
+      document.body.append(dialog);
+      dialog.showModal();
+    });
+  }
+
+  function modalPrompt(titleText, messageText, initialValue = "", confirmText = "确认") {
+    return new Promise(resolve => {
+      const dialog = el("dialog", "mcr-dialog");
+      dialog.addEventListener("keydown", event => event.stopPropagation());
+      dialog.append(
+        el("h3", "", titleText),
+        el("p", "mcr-dialog-note", messageText),
+      );
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "mcr-name-input";
+      input.value = String(initialValue || "");
+      input.style.width = "100%";
+      input.style.marginBottom = "10px";
+      const actions = el("div", "mcr-dialog-actions");
+      const cancelBtn = button("取消", () => finish(null));
+      const okBtn = button(confirmText, () => finish(input.value.trim()), "mcr-primary");
+      let settled = false;
+      function finish(val) {
+        if (settled) return;
+        settled = true;
+        dialog.close();
+        resolve(val);
+      }
+      input.addEventListener("keydown", event => {
+        if (event.key === "Enter") { event.preventDefault(); finish(input.value.trim()); }
+      });
+      dialog.addEventListener("close", () => {
+        if (!settled) { settled = true; resolve(null); }
+        dialog.remove();
+      }, { once: true });
+      actions.append(cancelBtn, okBtn);
+      dialog.append(input, actions);
+      document.body.append(dialog);
+      dialog.showModal();
+      input.focus();
+      input.select();
+    });
+  }
+
   async function checkBudget() {
     const index = node.inputs?.findIndex(input => input.name === "reference");
-    const ref = index >= 0 ? node.getInputNode?.(index) : null;
+    const ref = safeGetInputNode(index ?? -1);
     const raw = ref?.widgets?.find(w => w.name === "reference_cards")?.value;
     // Connected tensors are only available during actual graph execution.
     if (!ref) throw new Error("请先连接「MOSS 参考图」，添加图片和要提取的特征。");
@@ -486,8 +811,12 @@ export function presetToolbar(node, { button, el, label }) {
     if (!limit || data.required <= limit.value) return true;
     const suggested = Math.ceil(data.required / 32) * 32;
     if (suggested > 8192) throw new Error("选区过大，请缩小遮罩。");
-    if (!confirm("单图最多需要 " + data.required + " tokens。将上限从 " + limit.value + " 提高到 " +
-      suggested + " 后继续吗？这可能增加显存占用。")) return false;
+    const ok = await modalConfirm(
+      "提高单图 Token 上限",
+      `单图最多需要 ${data.required} tokens。将上限从 ${limit.value} 提高到 ${suggested} 后继续吗？这可能增加显存占用。`,
+      "提高并继续"
+    );
+    if (!ok) return false;
     setWidget("token_per_image", suggested);
     return true;
   }
@@ -496,7 +825,14 @@ export function presetToolbar(node, { button, el, label }) {
   async function queueWarmup(kind) {
     if (!warmup || submitting) return;
     const creating = kind === "generate";
-    if (!creating && !confirm("将参考图的新特征添加到「" + picker.value + "」？已有特征会保留，相同来源的权重会更新。")) return;
+    if (!creating) {
+      const ok = await modalConfirm(
+        "追加参考特征",
+        `将参考图的新特征添加到「${picker.value}」？已有特征会保留，相同来源的权重会更新。`,
+        "确认追加"
+      );
+      if (!ok) return;
+    }
     submitting = true;
     const selected = picker.value;
     const requestedName = newName.value;
@@ -615,7 +951,12 @@ export function presetToolbar(node, { button, el, label }) {
   async function renameRole() {
     const preset = picker.value;
     if (preset === NEW) return;
-    const name = window.prompt("输入新角色名。其他工作流需要重新选择该角色。", preset.slice(0, -12))?.trim();
+    const name = await modalPrompt(
+      "重命名角色预设",
+      "输入新角色名（其他工作流需要重新选择该角色）：",
+      preset.slice(0, -12),
+      "确认改名"
+    );
     if (!name || name + ".safetensors" === preset) return;
     try {
       const response = await api.fetchApi("/moss_character/rename_preset", {
@@ -651,10 +992,10 @@ export function presetToolbar(node, { button, el, label }) {
     } catch (error) { status.textContent = error.message; }
   }
 
-  function removePreset() {
+  async function removePreset() {
     const name = picker.value;
     if (!name || name === NEW) { status.textContent = "请先在「预设」里选中要删除的文件。"; return; }
-    if (!window.confirm(`删除预设 ${name}？文件会被永久移除。`)) return;
+    if (!(await modalConfirm("删除旧版预设", `确认永久删除预设 ${name}？文件会被永久移除。`, "确认删除"))) return;
     status.textContent = "正在删除…";
     api.fetchApi("/moss_character/delete_preset", {
       method: "POST",
@@ -709,6 +1050,7 @@ export function presetToolbar(node, { button, el, label }) {
     setWidget("width", r.width);
     setWidget("height", r.height);
     setWidget("steps", r.steps);
+    if (r.memory_mode) setWidget("memory_mode", r.memory_mode);
     status.textContent = `已应用推荐：Token/张 ${r.token_per_image}，${r.width}×${r.height}，${r.steps} 步`;
     sync();
   }, "mcr-mini-btn");
@@ -769,7 +1111,7 @@ export function presetToolbar(node, { button, el, label }) {
   const warm = button("追加参考特征", () => queueWarmup("warm"), "mcr-warmup mcr-toolbar-wide");
   const describe = button("从参考图补写外观", async () => {
     const slot = node.inputs.findIndex(input => input.name === "reference");
-    const ref = slot >= 0 && node.graph ? node.getInputNode(slot) : null;
+    const ref = safeGetInputNode(slot);
     const cards = ref?.widgets?.find(item => item.name === "reference_cards")?.value;
     if (!cards || cards === "[]") {
       status.textContent = "请先添加当前预设的原始参考文件。";
@@ -800,7 +1142,7 @@ export function presetToolbar(node, { button, el, label }) {
   deviceRow.append(deviceText, applyDevice);
   const settings = el("details", "mcr-advanced");
   settings.append(el("summary", "", "设备推荐与适配器"), deviceRow, adapterSelect);
-  area.append(modeRow, first, actions, aspectModes((w,h) => {
+  area.append(modeRow, managedBadge, first, promptBox, actions, aspectModes((w,h) => {
     setWidget("width", w);
     setWidget("height", h);
   }), warm, describe, status, settings);
@@ -852,7 +1194,7 @@ app.registerExtension({
 
       const toolbarWidget = node.addDOMWidget("moss_preset_toolbar", "MossPresetToolbar", domEl("div", "mcr-panel"), {
         serialize: false,
-        getMinHeight: () => 300,
+        getMinHeight: () => 350,
       });
       if (toolbarWidget.element instanceof HTMLElement) {
         toolbarWidget.element.append(presetToolbar(node, { button: domButton, el: domEl, label: domLabel }).element);
@@ -860,34 +1202,52 @@ app.registerExtension({
 
       const featureWidget = node.addDOMWidget("moss_feature_panel", "MossFeaturePanel", domEl("div", "mcr-panel"), {
         serialize: false,
-        getMinHeight: () => 240,
+        getMinHeight: () => {
+          const gcConnected = isInputConnected(node, "generation_control", "MossGenerationControl");
+          const repaintNode = node.properties?.moss_region === "repaint";
+          if (gcConnected || repaintNode) return 0;
+          return isSimple(node) ? 44 : 220;
+        },
       });
       let featurePanel;
       if (featureWidget.element instanceof HTMLElement) {
         featurePanel = presetControls(node, { button: domButton, el: domEl, label: domLabel, loadJson }).element;
         featureWidget.element.append(featurePanel);
       }
-        const simpleHelp = domEl("p", "", "简略模式只训练和生成角色。先在参考图节点添加同一角色的图片并绘制角色，再点「创建角色」保存；保存后填写提示词即可生成。");
+      const simpleHelp = domEl("p", "", "简易模式：选好预设后直接填写上方生图提示词即可出图；需要精细调节采样/多特征参数时切换到「实验模式」。");
       featureWidget.element?.append(simpleHelp);
       const mode = node.widgets.find(widget => widget.name === "project_mode");
       function renderMode() {
         const simple = isSimple(node);
         const repaintNode = node.properties?.moss_region === "repaint";
-        if (featurePanel) featurePanel.style.display = (simple || repaintNode) ? "none" : "";
-        simpleHelp.hidden = !simple || repaintNode;
+        const gcConnected = isInputConnected(node, "generation_control", "MossGenerationControl");
+        if (featurePanel) featurePanel.style.display = (simple || repaintNode || gcConnected) ? "none" : "";
+        simpleHelp.hidden = !simple || repaintNode || gcConnected;
+        if (featureWidget.element instanceof HTMLElement) {
+          featureWidget.element.style.display = (repaintNode || gcConnected) ? "none" : "";
+        }
         const refIndex = node.inputs?.findIndex(input => input.name === "reference") ?? -1;
-        if (node.graph && refIndex >= 0) node.getInputNode(refIndex)?.__mossRenderCards?.();
+        if (node.graph && refIndex >= 0) {
+          try { node.getInputNode(refIndex)?.__mossRenderCards?.(); } catch {}
+        }
         node.__mossToolbarSync?.();
+        node.setDirtyCanvas(true, true);
       }
       if (mode) {
         const callback = mode.callback;
         mode.callback = function (...args) {
           const result = callback?.apply(this, args);
           renderMode();
-          node.__mossToolbarSync?.();
           return result;
         };
       }
+      const origConnectionsChange = node.onConnectionsChange;
+      node.onConnectionsChange = function (...args) {
+        const res = origConnectionsChange?.apply(this, args);
+        queueMicrotask(renderMode);
+        return res;
+      };
+      ensurePromptInputSlot(node);
       renderMode();
 
       const serialize = node.onSerialize;
@@ -903,6 +1263,7 @@ app.registerExtension({
         try {
           const result = configure?.apply(this, args);
           migrateLegacyWidgetValues(node);
+          ensurePromptInputSlot(node);
           const warmup = node.widgets.find(w => w.name === "warmup");
           if (warmup) warmup.value = false;
           const preset = node.widgets.find(w => w.name === "preset");
@@ -913,7 +1274,20 @@ app.registerExtension({
           node.__mossRestoringPreset = false;
         }
       };
-      node.setSize([Math.max(node.size[0], 560), Math.max(node.size[1], 960)]);
+      const origExtraMenu = node.getExtraMenuOptions;
+      node.getExtraMenuOptions = function (canvas, options) {
+        origExtraMenu?.apply(this, arguments);
+        const linked = isInputConnected(this, "prompt");
+        options.push(null, {
+          content: linked ? "将正向提示词收回节点内" : "将正向提示词拉出为独立文本节点",
+          callback: () => {
+            if (linked) reattachPromptInline(this);
+            else extractPromptToTextNode(this);
+            renderMode();
+          },
+        });
+      };
+      node.setSize([Math.max(node.size[0], 560), Math.max(node.size[1], 760)]);
       return result;
     };
   },

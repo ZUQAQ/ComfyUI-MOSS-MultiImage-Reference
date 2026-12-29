@@ -443,7 +443,9 @@ def _read_forward(block, run, rows, x, mod, pe, to, mask, ref=None, ref_kv=None)
     # q~ = W_q h + dW_q h on the reading rows' image tokens, taken before anything normalizes q
     q_t = add_delta(C.take(q)[:, :HW].clone(), C.take(y)[:, :HW], draw.get("q"))
     del y
-    out = ops.attention(block, q, k, v, pe, to, ref_kv=ref_kv, mask=mask)
+    total_k = k.shape[1] + (0 if ref_kv is None else ref_kv.shape[2])
+    eff_mask = run.attn_mask_for(i, q.shape[1], total_k, mask, q.device, q.dtype)
+    out = ops.attention(block, q, k, v, pe, to, ref_kv=ref_kv, mask=eff_mask)
     del q, k, v
     k_r, v_r = run.cache.keys_values(i)
     q_th = ops.norm_rope_q(block, q_t, pe[:, :HW]).transpose(1, 2)
@@ -488,6 +490,9 @@ class _Run:
 
     def read(self, q, k, v, layer):
         return A.read_additive(q, k, v, self.lam[layer], bias=self.bias)
+
+    def attn_mask_for(self, layer, q_len: int, k_len: int, base_mask, device, dtype):
+        return base_mask
 
     def rows(self, B: int, to):
         cu = tuple(to.get("cond_or_uncond") or (0,))
@@ -583,8 +588,11 @@ class Reader:
         return torch.cat([torch.full((n,), math.log(r.weight), dtype=torch.float32)
                           for r, n in zip(self.refs, cache.sizes) if n > 0])
 
-    def encode(self, dm, device, dtype, transformer_options=None) -> RefCache:
-        read_bank, _draw, role = self.adapter.on(device, dtype)
+    def encode(self, dm, device, dtype, transformer_options=None, *, stream_adapter: bool = False) -> RefCache:
+        if stream_adapter and torch.device(device).type != "cpu":
+            read_bank, _draw, role = self.adapter.on_streaming(device, dtype)
+        else:
+            read_bank, _draw, role = self.adapter.on(device, dtype)
         to = {k: v for k, v in (transformer_options or {}).items() if k not in _DROP_FOR_ENCODE}
         to[ENC_KEY] = _Encode(read_bank, self._get_ops())
         hook = None
@@ -599,6 +607,8 @@ class Reader:
                 part = dm.preprocess_refs([r.latent.to(device=device, dtype=dtype)], to)     # (1, layers, 2, tokens, D)
                 if r.keep is not None:       # post-RoPE keys: dropping tokens after the encoding is exact
                     part = part.index_select(3, r.keep.to(part.device))
+                if stream_adapter:
+                    part = part.to("cpu")
                 parts.append(part)
         finally:
             if hook is not None:
@@ -626,7 +636,7 @@ class Reader:
         return cache
 
     # -- ComfyUI hooks
-    def make_run(self, cache, draw, x):
+    def make_run(self, cache, draw, x, timestep=None):
         return _Run(self._get_ops(), cache, draw, self._lam_on(x.device), self._bias(cache),
                     x.shape[-2] * x.shape[-1], self.uncond_scale)
 
@@ -649,12 +659,22 @@ class Reader:
             return executor(x, timestep, context, transformer_options, **kwargs)
         shifted_target = native and kwargs.get("ref_latents_method") != "index_timestep_zero_text_start"
         cache.rotate_to(0.0 if shifted_target else float(context.shape[1]))
-        _read, draw, _role = self.adapter.on(x.device, x.dtype)
-        run = self.make_run(cache, draw, x)
+        if getattr(self, "stream_adapter", False) and x.device.type != "cpu":
+            _read, draw, _role = self.adapter.on_streaming(x.device, x.dtype)
+        else:
+            _read, draw, _role = self.adapter.on(x.device, x.dtype)
+        try:
+            run = self.make_run(cache, draw, x, timestep=timestep)
+        except TypeError:
+            run = self.make_run(cache, draw, x)
         run.native_reference = native
         st["read"] += 1
         to = dict(transformer_options)
         to[RUN_KEY] = run
+        opener = getattr(cache.kv, "open_session", None)
+        if callable(opener):
+            with opener():
+                return executor(x, timestep, context, to, **kwargs)
         return executor(x, timestep, context, to, **kwargs)
 
     def patch(self, model_patcher):

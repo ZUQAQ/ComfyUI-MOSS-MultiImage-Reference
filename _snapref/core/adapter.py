@@ -72,6 +72,76 @@ def check_meta(meta: dict, name: str = "the file") -> None:
             raise AdapterError(f"{name}: the description has no '{key}'")
 
 
+class StreamingBank:
+    """Keep adapter LoRA weights in pinned CPU RAM and async-prefetch one layer ahead to CUDA."""
+
+    def __init__(self, state: dict, layers: int, targets, scale: float, device, dtype):
+        self._cpu = L.Bank(state, layers, targets, scale, torch.device("cpu"), dtype)
+        self.layers = layers
+        self.device = torch.device(device)
+        self.dtype = dtype
+        self._stream = None
+        self._prefetched_idx: int | None = None
+        self._prefetched_data: dict | None = None
+        if self.device.type == "cuda" and torch.cuda.is_available():
+            try:
+                self._stream = torch.cuda.Stream(device=self.device)
+            except Exception:
+                self._stream = None
+            for i in range(layers):
+                for delta in self._cpu.layer(i).values():
+                    try:
+                        if not delta.A.is_pinned():
+                            delta.A = delta.A.pin_memory()
+                        if not delta.B.is_pinned():
+                            delta.B = delta.B.pin_memory()
+                    except Exception:
+                        break
+
+    def _transfer(self, i: int) -> dict:
+        src = self._cpu.layer(i)
+        if not src:
+            return {}
+        nb = self.device.type == "cuda"
+        return {
+            name: L.Delta(
+                delta.A.to(device=self.device, non_blocking=nb),
+                delta.B.to(device=self.device, non_blocking=nb),
+                delta.scale,
+            )
+            for name, delta in src.items()
+        }
+
+    def _prefetch_next(self, nxt: int) -> None:
+        if self._stream is None or nxt >= self.layers:
+            return
+        with torch.cuda.stream(self._stream):
+            self._prefetched_data = self._transfer(nxt)
+            self._prefetched_idx = nxt
+
+    def layer(self, i: int) -> dict:
+        if self._prefetched_idx == i and self._prefetched_data is not None:
+            if self._stream is not None:
+                cur_stream = torch.cuda.current_stream(self.device)
+                cur_stream.wait_stream(self._stream)
+                for delta in self._prefetched_data.values():
+                    delta.A.record_stream(cur_stream)
+                    delta.B.record_stream(cur_stream)
+            result = self._prefetched_data
+            self._prefetched_idx = None
+            self._prefetched_data = None
+        else:
+            self._prefetched_idx = None
+            self._prefetched_data = None
+            result = self._transfer(i)
+        self._prefetch_next(i + 1)
+        return result
+
+    @property
+    def nbytes(self) -> int:
+        return 0
+
+
 class Adapter:
     def __init__(self, path: str):
         from safetensors import safe_open
@@ -136,6 +206,15 @@ class Adapter:
                  None if self.role is None else self.role.to(device))
             self._device = d
         return d[1], d[2], d[3]
+
+    def on_streaming(self, device, dtype):
+        """Return CPU-backed layer-streaming Banks so only one layer's LoRA sits in VRAM at a time."""
+        self.release()
+        return (
+            StreamingBank(self.read, self.layers, L.READ_TARGETS, self.scale, device, dtype),
+            StreamingBank(self.draw, self.layers, L.DRAW_TARGETS, self.scale, device, dtype),
+            None if self.role is None else self.role.to(device),
+        )
 
     def release(self) -> None:
         """drop the copy on the compute device (the file's tensors stay in RAM)"""

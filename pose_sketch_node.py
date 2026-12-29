@@ -16,7 +16,7 @@ class MossPoseSketch(io.ComfyNode):
         return io.Schema(
             node_id="MossPoseSketch",
             display_name="MOSS 骨架草图",
-            category="MOSS Character",
+            category="MOSS/高级与兼容",
             description="输出在「绘制作用域」窗口画好的彩色骨架图，供姿势构图阶段使用。",
             inputs=[
                 io.Int.Input("width", default=384, min=64, max=2048, display_name="骨架宽度"),

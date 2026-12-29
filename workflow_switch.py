@@ -19,7 +19,7 @@ class MossWorkflowSwitch:
 
     RETURN_TYPES = ()
     FUNCTION = "run"
-    CATEGORY = "角色预设"
+    CATEGORY = "MOSS/高级与兼容"
 
     def run(self, region="生图"):
         return {}

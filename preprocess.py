@@ -1,6 +1,7 @@
 """One recognition pass. The client schedules at most one retry per failed name."""
 import base64
 import io
+import os
 from threading import Lock
 
 import numpy as np
@@ -26,21 +27,31 @@ def face_dir():
 
 
 def choose(backend, names, retry, fallback):
-    available = clothes.available()
     if backend in ("", "auto"):
-        backend = "clothes" if available else "rules"
+        if multi.available("grounding_dino"):
+            backend = "grounding_dino"
+        elif multi.available("florence2"):
+            backend = "florence2"
+        elif clothes.available():
+            backend = "clothes"
+        else:
+            backend = "rules"
     if retry and fallback:
+        if backend != "florence2" and multi.available("florence2"):
+            return "florence2"
+        if backend != "grounding_dino" and multi.available("grounding_dino"):
+            return "grounding_dino"
         name = names[0]
-        if name in FACE and backend != "face" and (name not in ("脸", "头发") or backend == "clothes" or not available) and face_dir():
+        if name in FACE and backend != "face" and (name not in ("脸", "头发") or backend == "clothes" or not clothes.available()) and face_dir():
             return "face"
-        if available and backend != "clothes" and name in ("脸", "头发", "服装", "角色", "配饰", "鞋", "帽子"):
+        if clothes.available() and backend != "clothes" and name in ("脸", "头发", "服装", "角色", "配饰", "鞋", "帽子"):
             return "clothes"
         if name in ("脸", "头发", "服装", "角色") and backend != "rules":
             return "rules"
     return backend
 
 
-def predict(image, names, backend, quality):
+def predict(image, names, backend, quality, descriptions=None):
     if backend == "rules":
         candidates = segment_parts(np.asarray(image), names, quality)
         # A full-frame foreground confuses the silhouette heuristic. Never let
@@ -64,6 +75,8 @@ def predict(image, names, backend, quality):
         raise ValueError(multi.unavailable_hint(backend))
     if backend == "clothes":
         return clothes.segment(image, names, quality=quality)
+    if descriptions:
+        return multi.segment_backend(np.asarray(image), names, backend, quality, fill=False, descriptions=descriptions)[0]
     return multi.segment_backend(np.asarray(image), names, backend, quality, fill=False)[0]
 
 
@@ -132,9 +145,79 @@ def _parse_classes(data, order):
     return result
 
 
+def _parse_descriptions(data, order):
+    raw = data.get("descriptions")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("特征描述映射格式不正确")
+    result = {}
+    allowed = set(order)
+    for name, value in raw.items():
+        if name not in allowed or not isinstance(value, str):
+            continue
+        cleaned = value.strip()[:160]
+        if cleaned:
+            result[name] = cleaned
+    return result
+
+
+def _recognize_discover_features(data):
+    from .vlm_mask_painter import discover_group_features, discover_per_image_features
+
+    raw_files = data.get("files")
+    if not isinstance(raw_files, list) or not raw_files:
+        raise ValueError("当前分组没有可分析的参考图片。")
+    clean_files = [str(f).strip() for f in raw_files if str(f or "").strip()][:12]
+    if not clean_files:
+        raise ValueError("当前分组没有有效的参考图片路径。")
+    max_features = max(1, min(8, int(data.get("max_features") or 8)))
+    per_image_mode = bool(data.get("per_image"))
+    paths = [(rel, _input_path(rel)) for rel in clean_files]
+    with _inference:
+        loaded = []
+        for rel, p in paths:
+            with Image.open(p) as src:
+                loaded.append((rel, ImageOps.exif_transpose(src).convert("RGB").copy()))
+        if per_image_mode:
+            result = discover_per_image_features(loaded, max_features=max_features)
+        else:
+            result = discover_group_features([img for _, img in loaded], max_features=max_features)
+    return {"ok": True, **result}
+
+
+def _recognize_segment_points(data):
+    relative = str(data.get("file") or "").strip()
+    if not relative:
+        raise ValueError("缺少参考图片路径。")
+    raw_points = data.get("points")
+    raw_labels = data.get("labels")
+    if not isinstance(raw_points, list) or not isinstance(raw_labels, list) or not raw_points or len(raw_points) != len(raw_labels):
+        raise ValueError("请提供有效的点选坐标与正负标签。")
+    if len(raw_points) > 64:
+        raise ValueError("单次点选提示不能超过 64 个点。")
+    points = [(int(round(float(p[0]))), int(round(float(p[1])))) for p in raw_points]
+    labels = [1 if int(lbl) > 0 else 0 for lbl in raw_labels]
+    if not multi.available("sam2"):
+        raise ValueError("未安装 SAM2.1 模型，请将 sam2.1_base_plus 或 sam2.1_tiny 放入 models/moss_parts/。")
+    path = _input_path(relative)
+    with _inference, Image.open(path) as src:
+        img = ImageOps.exif_transpose(src).convert("RGB")
+        arr = np.asarray(img, dtype=np.uint8)
+        mask = multi.sam2_points(arr, points, labels)
+    buf = io.BytesIO()
+    Image.fromarray((mask.astype(np.uint8) * 255), mode="L").save(buf, format="PNG")
+    return {"ok": True, "size": [int(arr.shape[1]), int(arr.shape[0])], "mask": base64.b64encode(buf.getvalue()).decode("ascii")}
+
+
 def recognize(data):
     if not isinstance(data, dict):
         raise ValueError("请求格式不正确")
+    action = str(data.get("action") or "").strip()
+    if action == "discover_features":
+        return _recognize_discover_features(data)
+    if action == "segment_points":
+        return _recognize_segment_points(data)
     names, order = data.get("features"), data.get("order")
     for items in (names, order):
         if (not isinstance(items, list) or not 1 <= len(items) <= 8 or
@@ -148,11 +231,41 @@ def recognize(data):
     if quality not in ("fast", "standard", "fine") or limit not in (0, 512, 768, 1024, 1536):
         raise ValueError("识别精度或分辨率无效")
     classes = _parse_classes(data, order)
+    descriptions = _parse_descriptions(data, order)
     keys = [classes.get(n) or ALIASES.get(n, n) for n in names]
+    use_vlm = data.get("use_vlm", True) is not False
     backend = choose(data.get("backend"), keys, retry, data.get("fallback") is True)
     path = _input_path(str(data.get("file", "")))
     with _inference, Image.open(path) as src:
         image = ImageOps.exif_transpose(src).convert("RGB")
+        # Open-vocabulary universal models (GroundingDINO / Florence-2) directly understand custom feature names.
+        if backend in ("grounding_dino", "florence2"):
+            parts_by_name = _predict_at_resolution(image, names, backend, quality, limit, descriptions=descriptions)
+        else:
+            parts_raw = _predict_at_resolution(image, keys, backend, quality, limit)
+            parts_by_name = {n: parts_raw.get(k) for n, k in zip(names, keys)}
+        vlm_source = ""
+        if use_vlm:
+            if os.environ.get("MOSS_VLM_ALL", "").strip().lower() in ("1", "true", "yes", "on"):
+                vlm_targets = list(names)
+            else:
+                vlm_targets = [
+                    n for n, k in zip(names, keys)
+                    if parts_by_name.get(n) is None or not np.any(parts_by_name.get(n)) or k not in FEATURE_CLASSES
+                ]
+            if vlm_targets:
+                try:
+                    from .vlm_mask_painter import predict_vlm_masks
+                    vlm_kwargs = {"base_parts": parts_by_name}
+                    if descriptions:
+                        vlm_kwargs["descriptions"] = descriptions
+                    vlm_masks, vlm_source = predict_vlm_masks(image, vlm_targets, classes, **vlm_kwargs)
+                    for n, mask in vlm_masks.items():
+                        if mask is not None and np.any(mask):
+                            parts_by_name[n] = mask
+                except Exception:
+                    vlm_source = ""
+
         if data.get("independent") is True:
             fields = [{"name": name, "mode": "paint"} for name in order]
             layers, _ = parse_layer_fields({"layers": data.get("layers")}, fields, MAX_PAINT_CHARS)
@@ -163,22 +276,26 @@ def recognize(data):
                     pixels = indices == label
                     if pixels.any():
                         layers[name] = encode_layer(pixels)
-            parts = _predict_at_resolution(image, keys, backend, quality, limit)
             valid, errors = [], {}
-            for name, key in zip(names, keys):
+            for name in names:
                 raw = layers.get(name)
                 current = (decode_layer(raw, image.height, image.width, MAX_PAINT_CHARS).astype(np.uint8)
                            if raw else np.zeros((image.height, image.width), dtype=np.uint8))
-                good, issues = merge(image, current, [name], [name], {name: parts.get(key)}, classes)
+                good, issues = merge(image, current, [name], [name], {name: parts_by_name.get(name)}, classes)
                 if good:
                     layers[name] = encode_layer(current != 0)
                     valid.extend(good)
                 errors.update(issues)
-            return dict(valid=valid, errors=errors, layers=layers, backend=backend, quality=quality)
+            return dict(
+                valid=valid, errors=errors, layers=layers, backend=backend,
+                quality=quality, vlm_used=bool(vlm_source), vlm_source=vlm_source,
+            )
         indices = decode(data.get("paint"), image.size)
-        parts = _predict_at_resolution(image, keys, backend, quality, limit)
-        valid, errors = merge(image, indices, order, names, {n: parts.get(k) for n, k in zip(names, keys)}, classes)
-        result = dict(valid=valid, errors=errors, backend=backend, quality=quality)
+        valid, errors = merge(image, indices, order, names, parts_by_name, classes)
+        result = dict(
+            valid=valid, errors=errors, backend=backend, quality=quality,
+            vlm_used=bool(vlm_source), vlm_source=vlm_source,
+        )
         if valid:
             buf = io.BytesIO()
             Image.fromarray(indices).save(buf, format="PNG")
@@ -186,8 +303,10 @@ def recognize(data):
         return result
 
 
-def _predict_at_resolution(image, keys, backend, quality, limit):
+def _predict_at_resolution(image, keys, backend, quality, limit, descriptions=None):
     work = image.copy()
     if limit:
         work.thumbnail((limit, limit), Image.Resampling.LANCZOS)
+    if descriptions:
+        return predict(work, keys, backend, quality, descriptions=descriptions)
     return predict(work, keys, backend, quality)

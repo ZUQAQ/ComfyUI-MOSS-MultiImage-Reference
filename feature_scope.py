@@ -19,6 +19,7 @@ from .model_bridge import file_revision
 from .pose_sketch_node import MossPoseSketchType
 from .project_mode import SUBJECT
 from .scope_policy import KEEP_UNPAINTED, LEGACY_MODE, LOCAL_MODE, ONLY_DRAWN, TEXT_MODE, match_scope_names, uses_layout
+from .spatial_layout import DEFAULT_DEPTH, foreground_occlusion_mask
 
 MossScope = io.Custom("MOSS_FEATURE_SCOPE")
 
@@ -28,7 +29,7 @@ _ASPECT_TOLERANCE = 0.01
 
 class ScopeSelection(dict):
     def __init__(self, masks, layout=None, denoise=0.55, layer_weights=None, claimed=(), only_drawn=False,
-                 pose_protected=None, layer_noise=None):
+                 pose_protected=None, layer_noise=None, layer_depth=None):
         super().__init__(masks)
         self.layout = layout
         self.denoise = denoise
@@ -37,6 +38,7 @@ class ScopeSelection(dict):
         self.only_drawn = only_drawn
         self.pose_protected = pose_protected
         self.layer_noise = dict(layer_noise) if layer_noise else None
+        self.layer_depth = dict(layer_depth) if layer_depth else None
         self.subject = None
 
 
@@ -51,9 +53,12 @@ def select_subject_scope(scope, original):
             noises = getattr(scope, "layer_noise", None)
             if noises is not None:
                 noises = {SUBJECT: float(noises.get(name, 0.0))}
+            depths = getattr(scope, "layer_depth", None)
+            if depths is not None:
+                depths = {SUBJECT: float(depths.get(name, DEFAULT_DEPTH))}
             return ScopeSelection({SUBJECT: scope[name]}, scope.layout, scope.denoise,
                                   {SUBJECT: weights.get(name, 1.0)}, (SUBJECT,), True, scope.pose_protected,
-                                  layer_noise=noises)
+                                  layer_noise=noises, layer_depth=depths)
     return None
 
 
@@ -72,10 +77,13 @@ def compatible_scope(scope, sources):
     noises = getattr(scope, "layer_noise", None)
     if noises is not None:
         noises = {name: noises[original] for original, name in matched.items() if original in noises}
+    depths = getattr(scope, "layer_depth", None)
+    if depths is not None:
+        depths = {name: depths[original] for original, name in matched.items() if original in depths}
     return ScopeSelection({name: scope[original] for original, name in matched.items()},
                           getattr(scope, "layout", None), getattr(scope, "denoise", 0.55), weights, claimed.values(),
                           getattr(scope, "only_drawn", False), getattr(scope, "pose_protected", None),
-                          layer_noise=noises), skipped
+                          layer_noise=noises, layer_depth=depths), skipped
 
 
 def _read_protection(guard, width, height):
@@ -141,7 +149,7 @@ class MossFeatureScope(io.ComfyNode):
         return io.Schema(
             node_id="MossFeatureScope",
             display_name="MOSS 特征作用域",
-            category="MOSS Character",
+            category="MOSS/高级与兼容",
             inputs=[
                 io.String.Input("feature", default="帽子", display_name="特征名称"),
                 io.Int.Input("canvas_width", default=384, min=64, max=1024, display_name="画布宽度"),
@@ -208,6 +216,9 @@ class MossFeatureScope(io.ComfyNode):
         only_drawn = unpainted_mode == ONLY_DRAWN
         layer_weights = None
         layer_noise = None
+        layer_depth = None
+        inactive_masks = {}
+        inactive_depths = {}
         claimed = set()
         if scope_layers:
             try:
@@ -219,6 +230,7 @@ class MossFeatureScope(io.ComfyNode):
             masks = {}
             layer_weights = {} if any(isinstance(row, dict) and ("strength" in row or "enabled" in row) for row in entries) else None
             layer_noise = {}
+            layer_depth = {}
             seen = set()
             for row in entries:
                 if not isinstance(row, dict):
@@ -233,12 +245,16 @@ class MossFeatureScope(io.ComfyNode):
                 enabled = row.get("enabled", True)
                 gain = row.get("strength", 1.0)
                 noise = row.get("noise", 0.0)
+                depth = row.get("depth", DEFAULT_DEPTH)
                 if (not isinstance(enabled, bool) or not isinstance(gain, (int, float)) or isinstance(gain, bool)
                         or not math.isfinite(gain) or not 0 <= gain <= 2):
                     raise ValueError(f"「{name}」的参与状态或强度无效（允许 0–2）。")
                 if (not isinstance(noise, (int, float)) or isinstance(noise, bool)
                         or not math.isfinite(noise) or not 0 <= noise <= 1):
                     raise ValueError(f"「{name}」的噪声无效（允许 0–1）。")
+                if (not isinstance(depth, (int, float)) or isinstance(depth, bool)
+                        or not math.isfinite(depth) or not 0 <= depth <= 1):
+                    raise ValueError(f"「{name}」的深度无效（允许 0–1，0=远景，1=近景）。")
                 if png or not enabled or gain == 0:
                     claimed.add(name)
                 if png and enabled and gain > 0:
@@ -247,6 +263,12 @@ class MossFeatureScope(io.ComfyNode):
                         layer_weights[name] = float(gain)
                     if layer_noise is not None:
                         layer_noise[name] = float(noise)
+                    if layer_depth is not None:
+                        layer_depth[name] = float(depth)
+                elif png and (not enabled or gain == 0):
+                    # Keep unrepainted higher-depth layers so they can shield foreground pixels.
+                    inactive_masks[name] = _decode_scope_png(png, canvas_width, canvas_height, 0)
+                    inactive_depths[name] = float(depth)
         elif scope_png or not subject_scope:
             masks = {feature.strip(): _decode_scope_png(scope_png, canvas_width, canvas_height, feather)}
         else:
@@ -270,12 +292,16 @@ class MossFeatureScope(io.ComfyNode):
                 except json.JSONDecodeError as exc:
                     raise ValueError("动作保护层数据无效，请重新保存作用域。") from exc
                 protected = _read_protection(guard, canvas_width, canvas_height)
+            if inactive_masks and layer_depth:
+                fg_guard = foreground_occlusion_mask(layer_depth, inactive_masks, inactive_depths)
+                if fg_guard is not None:
+                    protected = fg_guard if protected is None else torch.maximum(protected, fg_guard)
         if not 0.1 <= layout_denoise <= 1:
             raise ValueError("局部重绘强度需要在 0.1 到 1 之间。")
         if only_drawn and layer_weights is None:
             layer_weights = dict.fromkeys(masks, 1.0)
         result = ScopeSelection(masks, layout, layout_denoise, layer_weights, claimed, only_drawn, protected,
-                                layer_noise=layer_noise)
+                                layer_noise=layer_noise, layer_depth=layer_depth)
         if subject_scope:
             try:
                 row = json.loads(subject_scope)

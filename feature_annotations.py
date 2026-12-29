@@ -113,7 +113,7 @@ class MossCharacterSource:
 
     RETURN_TYPES = ("MOSS_CHARACTER_SOURCES",)
     FUNCTION = "add"
-    CATEGORY = "MOSS Character"
+    CATEGORY = "MOSS/高级与兼容"
 
     def add(self, image, name, weight, crop, invert_mask, mask=None, previous=None):
         cleaned = _clean_name(name)
@@ -156,7 +156,7 @@ class MossCharacterControl:
 
     RETURN_TYPES = ("MOSS_CHARACTER_CONTROLS",)
     FUNCTION = "add"
-    CATEGORY = "MOSS Character"
+    CATEGORY = "MOSS/高级与兼容"
 
     def add(self, name, strength, mask=None, previous=None):
         cleaned = _clean_name(name)

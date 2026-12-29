@@ -13,7 +13,19 @@ import torch
 import torch.nn.functional as F
 
 
+def _configure_comfy_cpu_if_needed():
+    """Allow importing comfy.model_management on CPU-only CI/cloud runners."""
+    if torch.cuda.is_available():
+        return
+    try:
+        from comfy.cli_args import args as comfy_args
+        comfy_args.cpu = True
+    except Exception:
+        pass
+
+
 def _load_project():
+    _configure_comfy_cpu_if_needed()
     root = Path(__file__).resolve().parent.parent
     name = "moss_character_test_plugin"
     if name in sys.modules:

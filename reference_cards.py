@@ -29,6 +29,7 @@ WEIGHT_MIN = 0.0
 WEIGHT_MAX = 2.0
 MASK_MODES = ("auto", "whole", "roi", "file")
 FEATURE_MODES = ("paint", "whole", "auto")
+MULTIVIEW_MODES = ("off", "standard", "high")
 MAX_PAINT_CHARS = 12_000_000
 
 
@@ -125,17 +126,81 @@ def _parse_feature(raw: Any, slot: int, idx: int) -> Dict[str, Any]:
     category = _as_str(raw.get("category", ""), f"{field}.category").strip()
     if len(category) > 32:
         _fail(f"{field}.category must be at most 32 characters")
-    return {"name": name, "weight": weight, "color": color, "mode": mode, "category": category}
+    description = _as_str(raw.get("description", ""), f"{field}.description").strip()
+    if len(description) > 160:
+        _fail(f"{field}.description must be at most 160 characters")
+    out = {"name": name, "weight": weight, "color": color, "mode": mode, "category": category}
+    if description:
+        out["description"] = description
+    return out
+
+
+def feature_descriptions(cards: Dict[int, Dict[str, Any]]) -> Dict[str, str]:
+    """Map enabled feature display names to their optional user-written visual description."""
+    result: Dict[str, str] = {}
+    for slot in sorted(cards):
+        card = cards[slot]
+        if not card.get("enabled", True):
+            continue
+        for feature in card.get("features") or ():
+            desc = str(feature.get("description") or "").strip()
+            if desc and feature.get("weight", 0) > 0:
+                result.setdefault(feature["name"], desc)
+    return result
 
 
 def feature_categories(cards: Dict[int, Dict[str, Any]]) -> Dict[str, str]:
     """Map enabled feature display names to their optional recognition class."""
     result: Dict[str, str] = {}
     for card in cards.values():
+        if not card.get("enabled", True):
+            continue
         for feature in card.get("features") or ():
             category = feature.get("category", "")
             if category and feature.get("weight", 0) > 0:
                 result.setdefault(feature["name"], category)
+    return result
+
+
+def feature_groups(cards: Dict[int, Dict[str, Any]]) -> Dict[str, str]:
+    """Map enabled feature display names to their inherited reference-card group name."""
+    result: Dict[str, str] = {}
+    for slot in sorted(cards):
+        card = cards[slot]
+        if not card.get("enabled", True):
+            continue
+        group = str(card.get("group") or "").strip()
+        if not group:
+            continue
+        for feature in card.get("features") or ():
+            if feature.get("weight", 0) > 0:
+                result.setdefault(feature["name"], group)
+        for trait in card.get("traits") or ():
+            if trait.get("weight", 0) > 0:
+                result.setdefault(trait["name"], group)
+    return result
+
+
+def feature_previews(cards: Dict[int, Dict[str, Any]]) -> Dict[str, List[str]]:
+    """Collect deduplicated input image refs ('input:<file>') for each enabled feature."""
+    result: Dict[str, List[str]] = {}
+    for slot in sorted(cards):
+        card = cards[slot]
+        if not card.get("enabled", True):
+            continue
+        raw_file = str(card.get("file") or "").strip()
+        if not raw_file:
+            continue
+        ref = raw_file if ":" in raw_file else f"input:{raw_file}"
+        names = [
+            f["name"] for f in (card.get("features") or ()) if f.get("weight", 0) > 0
+        ] + [
+            t["name"] for t in (card.get("traits") or ()) if t.get("weight", 0) > 0
+        ]
+        for name in names:
+            bucket = result.setdefault(name, [])
+            if ref not in bucket:
+                bucket.append(ref)
     return result
 
 
@@ -180,6 +245,10 @@ def _parse_card(raw: Any, seen_slots: set) -> Tuple[int, Dict[str, Any]]:
     group = _as_str(raw.get("group", ""), f"cards[{slot}].group").strip()
     if len(group) > 32:
         _fail(f"参考图 {slot + 1} 的分组名称不能超过 32 个字符。")
+    mv_raw = raw.get("multiview_mode", "off")
+    multiview_mode = _as_str(mv_raw if mv_raw is not None else "off", f"cards[{slot}].multiview_mode").strip() or "off"
+    if multiview_mode not in MULTIVIEW_MODES:
+        _fail(f"cards[{slot}].multiview_mode must be one of {MULTIVIEW_MODES}, got {multiview_mode!r}")
     token_budget = raw.get("token_budget", 0)
     token_budget = int(token_budget) if isinstance(token_budget, (int, float)) and not isinstance(token_budget, bool) else 0
     selection = raw.get("subject_selection")
@@ -214,6 +283,7 @@ def _parse_card(raw: Any, seen_slots: set) -> Tuple[int, Dict[str, Any]]:
             "file": file,
             "enabled": enabled,
             "group": group,
+            "multiview_mode": multiview_mode,
             "features": features,
             "paint": paint,
             **({"layers": layers} if layers is not None else {}),
@@ -237,6 +307,7 @@ def _parse_card(raw: Any, seen_slots: set) -> Tuple[int, Dict[str, Any]]:
         "file": file,
         "enabled": enabled,
         "group": group,
+        "multiview_mode": multiview_mode,
         "features": [],
         "paint": "",
         "token_budget": token_budget,
@@ -291,15 +362,22 @@ def _input_path(relative: str) -> Path:
 
 def file_revisions(cards: dict[int, dict]) -> tuple:
     paths = set()
-    for card in cards.values():
+    mv_tags = []
+    for slot, card in sorted(cards.items()):
         if not card["enabled"]:
             continue
         if card["file"]:
             paths.add(card["file"])
+        mv = card.get("multiview_mode", "off")
+        if mv and mv != "off":
+            mv_tags.append((slot, card.get("group", ""), mv))
         for trait in card["traits"]:
             if trait["weight"] and trait["mask_mode"] == "file" and trait["mask_file"]:
                 paths.add(trait["mask_file"])
-    return tuple((path, file_revision(_input_path(path))) for path in sorted(paths))
+    base_revs = tuple((path, file_revision(_input_path(path))) for path in sorted(paths))
+    if not mv_tags:
+        return base_revs
+    return base_revs + (("__multiview__", tuple(mv_tags)),)
 
 
 def _roi_mask(height: int, width: int, roi: list[float]) -> torch.Tensor:
@@ -322,10 +400,11 @@ def _subject_mask(selection, height, width, slot):
 
 def collect_card_sources(cards: dict[int, dict], images=None, masks=None, *, subject_only=False) -> tuple[Source, ...]:
     from nodes import LoadImage, LoadImageMask
+    from .multiview_augment import MV_HIGH, MV_OFF, MV_STANDARD, augment_feature_sources
     from .project_mode import SUBJECT
 
     source_node = MossCharacterSource()
-    sources = []
+    tagged_sources: list[tuple[str, str, Source]] = []  # (group_bucket, mv_mode, Source)
     if subject_only:
         linked_slots = {int(key[6:]) for key in images or {} if key.startswith("image_") and key[6:].isdigit()}
         cards = {**{slot: {"enabled": True, "file": "", "traits": ()} for slot in linked_slots}, **cards}
@@ -334,6 +413,9 @@ def collect_card_sources(cards: dict[int, dict], images=None, masks=None, *, sub
         traits = [trait for trait in card["traits"] if trait["weight"] > 0]
         if not card["enabled"] or not (subject_only or features or traits):
             continue
+        grp = str(card.get("group") or "").strip()
+        mv_mode = str(card.get("multiview_mode") or MV_OFF).strip() or MV_OFF
+        group_bucket = f"g:{grp}" if grp else f"s:{slot}"
         image = (images or {}).get(f"image_{slot}")
         if image is None and card["file"]:
             image, _ = LoadImage().load_image(str(_input_path(card["file"])))
@@ -348,10 +430,12 @@ def collect_card_sources(cards: dict[int, dict], images=None, masks=None, *, sub
             for index, frame in enumerate(image):
                 if picked is not None:
                     neutral = torch.where(picked.to(frame.device)[..., None] > 0, frame, 1.0)
-                    sources.extend(source_node.add(neutral[None], SUBJECT, 1.0, True, False, mask=picked)[0])
+                    added = source_node.add(neutral[None], SUBJECT, 1.0, True, False, mask=picked)[0]
                 else:
                     batch_mask = _slice_batch(mask, index, len(image), f"参考图 {slot + 1} 的主体遮罩")
-                    sources.extend(source_node.add(frame[None], SUBJECT, 1.0, False, False, mask=batch_mask)[0])
+                    added = source_node.add(frame[None], SUBJECT, 1.0, False, False, mask=batch_mask)[0]
+                for src in added:
+                    tagged_sources.append((group_bucket, mv_mode, src))
             continue
         if features:
             height, width = map(int, image.shape[1:3])
@@ -376,8 +460,9 @@ def collect_card_sources(cards: dict[int, dict], images=None, masks=None, *, sub
                 else:
                     mask = torch.from_numpy(pixels.astype("float32"))
                 for frame in image:
-                    sources.extend(source_node.add(frame[None], feature["name"], feature["weight"],
-                                                   False, False, mask=mask)[0])
+                    for src in source_node.add(frame[None], feature["name"], feature["weight"],
+                                               False, False, mask=mask)[0]:
+                        tagged_sources.append((group_bucket, mv_mode, src))
             continue
         for trait in traits:
             selection = trait["mask_mode"]
@@ -394,6 +479,24 @@ def collect_card_sources(cards: dict[int, dict], images=None, masks=None, *, sub
                 mask, = LoadImageMask().load_image_mask(str(_input_path(trait["mask_file"])), "red")
             for index, frame in enumerate(image):
                 batch_mask = _slice_batch(mask, index, len(image), f"参考图 {slot + 1} 的遮罩")
-                sources.extend(source_node.add(frame[None], trait["name"], trait["weight"],
-                                               trait["crop"], False, mask=batch_mask)[0])
-    return tuple(sources)
+                for src in source_node.add(frame[None], trait["name"], trait["weight"],
+                                           trait["crop"], False, mask=batch_mask)[0]:
+                    tagged_sources.append((group_bucket, mv_mode, src))
+
+    if not any(mv in (MV_STANDARD, MV_HIGH) for _, mv, _ in tagged_sources):
+        return tuple(src for _, _, src in tagged_sources)
+
+    # Group by (group_bucket, feature_name) in first-seen order and apply multi-view augmentation.
+    grouped_buckets: dict[tuple[str, str], list[Source]] = {}
+    bucket_modes: dict[tuple[str, str], str] = {}
+    rank = {MV_OFF: 0, MV_STANDARD: 1, MV_HIGH: 2}
+    for g_bucket, mv_mode, src in tagged_sources:
+        key = (g_bucket, src.name)
+        grouped_buckets.setdefault(key, []).append(src)
+        if rank.get(mv_mode, 0) > rank.get(bucket_modes.get(key, MV_OFF), 0):
+            bucket_modes[key] = mv_mode
+
+    final_sources: list[Source] = []
+    for key, src_list in grouped_buckets.items():
+        final_sources.extend(augment_feature_sources(src_list, mode=bucket_modes.get(key, MV_OFF)))
+    return tuple(final_sources)

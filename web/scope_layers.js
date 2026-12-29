@@ -5,11 +5,22 @@ const NAMED_COLORS = { '帽子': '#f3a544', '头发': '#71a5ff', '服装': '#67d
 const PALETTE = ['#f3a544', '#71a5ff', '#67d9a2', '#e879f9', '#f87171', '#facc15', '#38bdf8', '#a3e635', '#fb923c', '#c084fc'];
 const STYLE_ID = 'scope-layers-style';
 
+function safeInputNode(node, slot) {
+  if (!node?.graph || slot < 0) return null;
+  try { return node.getInputNode?.(slot) ?? null; } catch { return null; }
+}
+
+function safeOutputNodes(node, slot = 0) {
+  if (!node?.graph) return [];
+  try { return node.getOutputNodes?.(slot) || []; } catch { return []; }
+}
+
 export function pruneUnavailableScope(target, names) {
+  if (!target?.graph) return [];
   const controlSlot = target.inputs?.findIndex(input => input.name === "generation_control") ?? -1;
-  const control = controlSlot >= 0 ? target.getInputNode(controlSlot) : null;
+  const control = safeInputNode(target, controlSlot);
   if (control?.comfyClass === "MossGenerationControl") {
-    if ((control.getOutputNodes(0) || []).some(node => node !== target)) return [];
+    if (safeOutputNodes(control, 0).some(node => node !== target)) return [];
     const widget = control.widgets?.find(item => item.name === "boxes_json");
     if (!widget) return [];
     let boxes;
@@ -32,10 +43,10 @@ export function pruneUnavailableScope(target, names) {
   }
   const slot = target.inputs?.findIndex(input => input.name === "feature_scope") ?? -1;
   if (!target.graph || slot < 0) return [];
-  const scope = target.getInputNode(slot);
+  const scope = safeInputNode(target, slot);
   if (scope?.comfyClass !== "MossFeatureScope") return [];
   // A shared scope can still be needed by another generator.
-  if ((scope.getOutputNodes(0) || []).some(node => node !== target)) return [];
+  if (safeOutputNodes(scope, 0).some(node => node !== target)) return [];
   const get = name => scope.widgets.find(widget => widget.name === name);
   const layers = get("scope_layers");
   const legacyMask = get("scope_png");
@@ -66,24 +77,26 @@ export function pruneUnavailableScope(target, names) {
 }
 
 const CSS = `
-.scope-layers{font:13px/1.4 system-ui,sans-serif;background:#1e1e24;color:#e6e6ee;border:1px solid #3a3a46;border-radius:8px;padding:8px;width:270px;max-width:100%;box-sizing:border-box;user-select:none}
-.scope-layers h3{margin:0 0 6px;font-size:13px;font-weight:600;letter-spacing:.5px;color:#cfd0dc}
-.scope-layers .sl-add{display:flex;gap:4px;margin-bottom:6px}
-.scope-layers .sl-add input{flex:1;min-width:0;background:#2a2a33;border:1px solid #444454;color:#e6e6ee;border-radius:4px;padding:4px 6px;font-size:12px}
-.scope-layers .sl-add button{background:#4f7cff;border:0;color:#fff;border-radius:4px;padding:4px 8px;font-size:12px;cursor:pointer}
-.scope-layers .sl-add button:disabled{opacity:.45;cursor:not-allowed}
-.scope-layers .sl-list{display:flex;flex-direction:column;gap:3px}
-.scope-layers .sl-row{display:flex;align-items:center;gap:4px;background:#26262e;border:1px solid transparent;border-radius:5px;padding:3px 4px}
-.scope-layers .sl-row.sl-sel{background:#33334a;border-color:#6b7cff}
-.scope-layers .sl-name{flex:1;min-width:0;text-align:left;background:none;border:0;color:inherit;font-size:12px;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 0}
-.scope-layers .sl-strength{width:42px;background:#20242d;color:inherit;border:1px solid #444;border-radius:4px;padding:2px}
-.scope-layers .sl-enabled{margin:0 1px;accent-color:#6181ff}
-.scope-layers .sl-swatch{width:12px;height:12px;border-radius:3px;flex:none;border:1px solid rgba(255,255,255,.25)}
-.scope-layers .sl-btn{background:#34343f;border:0;color:#d6d7e2;border-radius:4px;width:22px;height:22px;font-size:12px;cursor:pointer;flex:none;line-height:1}
-.scope-layers .sl-btn:hover{background:#45455a}
-.scope-layers .sl-btn[aria-pressed="true"]{background:#4f7cff;color:#fff}
-.scope-layers .sl-del{color:#ff9a9a}
-.scope-layers .sl-empty{color:#8a8b99;font-size:12px;padding:4px 2px}
+.scope-layers{font:12px/1.35 "Segoe UI","Inter",system-ui,sans-serif;background:#282828;color:#e6e6e6;border:1px solid #181818;border-radius:4px;padding:7px;width:270px;max-width:100%;box-sizing:border-box;user-select:none;box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
+.scope-layers h3{margin:0 0 5px;padding-bottom:4px;border-bottom:1px solid #3c3c3c;font-size:11.5px;font-weight:600;letter-spacing:.3px;color:#e6e6e6}
+.scope-layers .sl-add{display:flex;gap:4px;margin-bottom:5px}
+.scope-layers .sl-add input,.scope-layers .sl-add select{flex:1;min-width:0;height:23px;background:#1f1f1f;border:1px solid #181818;color:#e6e6e6;border-radius:3px;padding:0 6px;font-size:11.5px}
+.scope-layers .sl-add button{height:23px;background:#4772b3;border:1px solid #1f3352;color:#fff;border-radius:3px;padding:0 8px;font-size:11.5px;font-weight:600;cursor:pointer}
+.scope-layers .sl-add button:hover:not(:disabled){background:#5680c2}
+.scope-layers .sl-add button:disabled{opacity:.42;cursor:not-allowed}
+.scope-layers .sl-list{display:flex;flex-direction:column;gap:2px;background:#1d1d1d;border:1px solid #181818;border-radius:3px;padding:3px}
+.scope-layers .sl-row{display:flex;align-items:center;gap:4px;background:#282828;border:1px solid #181818;border-left:3px solid transparent;border-radius:3px;padding:3px 5px}
+.scope-layers .sl-row:nth-child(even){background:#252525}
+.scope-layers .sl-row.sl-sel{background:#2d3746;border-left-color:#6c9ce8}
+.scope-layers .sl-name{flex:1;min-width:0;text-align:left;background:none;border:0;color:inherit;font-size:11.5px;font-weight:600;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 0}
+.scope-layers .sl-strength{width:44px;height:19px;background:#1f1f1f;color:inherit;border:1px solid #181818;border-radius:3px;padding:0 4px;font-size:11px;text-align:right;font-variant-numeric:tabular-nums}
+.scope-layers .sl-enabled{margin:0 1px;accent-color:#4772b3}
+.scope-layers .sl-swatch{width:10px;height:10px;border-radius:2px;flex:none;border:1px solid rgba(0,0,0,.5)}
+.scope-layers .sl-btn{background:#424242;border:1px solid #181818;color:#e6e6e6;border-radius:3px;width:21px;height:21px;font-size:11px;cursor:pointer;flex:none;line-height:1}
+.scope-layers .sl-btn:hover{background:#525252}
+.scope-layers .sl-btn[aria-pressed="true"]{background:#4772b3;border-color:#1f3352;color:#fff}
+.scope-layers .sl-del{background:#4a2424;color:#f7c4c4}
+.scope-layers .sl-empty{color:#767676;font-size:11.5px;padding:6px 4px;text-align:center}
 `;
 function ensureStyle() {
   if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return;

@@ -10,6 +10,7 @@ from pathlib import Path
 import torch
 
 from ._snapref.core import adapter as AD, compat, runtime as RT
+from .base_layer_offload import layer_streaming_context, release_stage_vram
 from .feature_attention import blend_prepared, prepare_groups
 from .feature_prepare import prepare_sources
 from .preset_io import CharacterPreset, FeatureSource
@@ -126,7 +127,7 @@ def bake(model, vae, adapter_path: Path, sources, token_budget: int) -> Characte
 
 
 @torch.no_grad()
-def bake_prepared(model, vae, prepared, token_budget: int, verified_model) -> CharacterPreset:
+def bake_prepared(model, vae, prepared, token_budget: int, verified_model, *, low_vram_model: bool = False) -> CharacterPreset:
     import comfy.model_management as mm
 
     layouts = [_image_layout(image) for image in prepared]
@@ -144,6 +145,34 @@ def bake_prepared(model, vae, prepared, token_budget: int, verified_model) -> Ch
     RT.install(dm)
     outputs = []
     offset = 0
+    if low_vram_model:
+        # 8 GB stage isolation: encode all reference latents with VAE first, unload VAE,
+        # then stream MOSS blocks + SnapRef adapter layer-by-layer.
+        encoded_latents = []
+        for image in prepared:
+            latent = model.model.process_latent_in(vae.encode(image.pixels[..., :3])).detach().to("cpu")
+            grid = (image.pixels.shape[1] // 16, image.pixels.shape[2] // 16)
+            if latent.shape != (1, dm.latent_channels, *grid):
+                raise ValueError("Connect the FLUX.2 VAE matched to MOSS-Image.")
+            encoded_latents.append(latent)
+        release_stage_vram(unload_models=True, collect_ram=True)
+        with layer_streaming_context(model, enabled=True) as (streamed, _stats):
+            dm_stream = streamed.model.diffusion_model
+            RT.install(dm_stream)
+            mm.load_models_gpu([streamed])
+            for latent, (keep, selections) in zip(encoded_latents, layouts):
+                end = offset + keep.numel()
+                reader = RT.Reader(adapter, [RT.Reference(latent, keep)])
+                cache = reader.encode(dm_stream, torch.device(streamed.load_device), dtype, stream_adapter=True)
+                out[:, :, :, offset:end].copy_(cache.kv)
+                del cache
+                for name, weight, indices in selections:
+                    outputs.append(FeatureSource(name, torch.searchsorted(keep, indices) + offset, weight))
+                offset = end
+                release_stage_vram(unload_models=False, collect_ram=True)
+        release_stage_vram(unload_models=True, collect_ram=True)
+        return CharacterPreset(out, tuple(outputs), identity)
+
     # The VAE can change which models are resident. Reload the MOSS model after each encode.
     for image, (keep, selections) in zip(prepared, layouts):
         latent = model.model.process_latent_in(vae.encode(image.pixels[..., :3]))
@@ -176,6 +205,7 @@ def compile_groups(preset: CharacterPreset, controls, mode: str):
         indices = torch.cat([s.indices for s in preset.sources]).unique(sorted=True)
         return ((indices, None, 1.0, None),)
 
+    token_counts = getattr(preset, "token_counts", None)
     groups = []
     for name, sources in by_name.items():
         control = options.get(name)
@@ -184,10 +214,17 @@ def compile_groups(preset: CharacterPreset, controls, mode: str):
             continue
         indices = torch.cat([source.indices for source in sources])
         # Normalize each source's prior by its token count. Duplicate locations share one entry.
-        masses = torch.cat([
-            torch.full((source.indices.numel(),), source.weight / source.indices.numel(), dtype=torch.float64)
-            for source in sources
-        ])
+        # Merged tokens carry their cluster multiplicity in token_counts so attention mass stays preserved.
+        masses = []
+        for source in sources:
+            if token_counts is not None:
+                counts = token_counts.index_select(0, source.indices).to(dtype=torch.float64).clamp_min(1e-6)
+                masses.append(counts * (source.weight / float(counts.sum().item())))
+            else:
+                masses.append(
+                    torch.full((source.indices.numel(),), source.weight / source.indices.numel(), dtype=torch.float64)
+                )
+        masses = torch.cat(masses)
         unique, positions = indices.unique(sorted=True, return_inverse=True)
         mass = torch.zeros(unique.numel(), dtype=masses.dtype).scatter_add_(0, positions, masses)
         bias = None if bool((mass == mass[0]).all()) else (mass / mass.max()).log().float()
@@ -196,12 +233,27 @@ def compile_groups(preset: CharacterPreset, controls, mode: str):
 
 
 class _GroupRun(RT._Run):
-    def __init__(self, ops, cache, draw, lam, hw, uncond_scale, groups):
+    __slots__ = ("groups", "isolation", "_iso_step_active", "_step_mask_cache")
+
+    def __init__(self, ops, cache, draw, lam, hw, uncond_scale, groups, isolation=None, timestep=None):
         super().__init__(ops, cache, draw, lam, None, hw[0] * hw[1], uncond_scale)
         self.groups = groups
+        self.isolation = isolation
+        self._iso_step_active = bool(isolation is not None and isolation.is_active_step(timestep))
+        self._step_mask_cache = {}
 
     def read(self, q, k, v, layer):
         return blend_prepared(q, k, v, self.lam[layer], self.groups)
+
+    def attn_mask_for(self, layer, q_len: int, k_len: int, base_mask, device, dtype):
+        if not self._iso_step_active or self.isolation is None or not self.isolation.is_active_layer(layer):
+            return base_mask
+        cache_key = (q_len, k_len, id(base_mask), str(device), dtype)
+        if cache_key not in self._step_mask_cache:
+            self._step_mask_cache[cache_key] = self.isolation.build_step_mask(
+                self.hw, q_len, k_len, base_mask=base_mask, device=device, dtype=dtype
+            )
+        return self._step_mask_cache[cache_key]
 
 
 KV_AUTO = "自动"
@@ -213,17 +265,22 @@ MEMORY_AUTO = "自动"
 MEMORY_LOW_VRAM = "低显存"
 MEMORY_LOW_RAM = "低内存"
 MEMORY_BOTH = "低显存+低内存"
-MEMORY_MODES = [MEMORY_AUTO, MEMORY_LOW_VRAM, MEMORY_LOW_RAM, MEMORY_BOTH]
+MEMORY_8G_LAYER = "8G 按层载入（底模逐层）"
+MEMORY_MODES = [MEMORY_AUTO, MEMORY_LOW_VRAM, MEMORY_LOW_RAM, MEMORY_BOTH, MEMORY_8G_LAYER]
 
 
 class PresetReader(RT.Reader):
     def __init__(self, model, adapter, preset, revision, groups, strength, fidelity,
-                 allow_native_reference=False, kv_mode=KV_AUTO):
+                 allow_native_reference=False, kv_mode=KV_AUTO, stream_adapter=False,
+                 group_names=None, regional_isolation=None):
         super().__init__(adapter, (), strength=strength, uncond_scale=1.0 - fidelity, base_model=model.model)
         self.preset = preset
         self.revision = revision
         self.groups = groups
+        self.group_names = tuple(group_names) if group_names is not None else None
+        self.regional_isolation = regional_isolation
         self.allow_native_reference = allow_native_reference
+        self.stream_adapter = bool(stream_adapter)
         self.model_patches_uuid = model.patches_uuid
         self.visible_tokens = torch.cat([group[0] for group in groups]).unique(sorted=True)
         self.kv_layer_bytes = int(2 * self.visible_tokens.numel() * preset.kv.shape[-1] * preset.kv.element_size())
@@ -269,14 +326,19 @@ class PresetReader(RT.Reader):
             RT.STORE.put(key, cache)
         return cache
 
-    def make_run(self, cache, draw, x):
+    def make_run(self, cache, draw, x, timestep=None):
         hw = tuple(x.shape[-2:])
         key = (hw, x.device, x.dtype)
         if self._prepared_key != key:
-            self._prepared_groups = prepare_groups(self.groups, hw, x.device, x.dtype)
+            self._prepared_groups = prepare_groups(
+                self.groups, hw, x.device, x.dtype, names=self.group_names
+            )
             self._prepared_key = key
-        return _GroupRun(self._get_ops(), cache, draw, self._lam_on(x.device), hw,
-                         self.uncond_scale, self._prepared_groups)
+        return _GroupRun(
+            self._get_ops(), cache, draw, self._lam_on(x.device), hw,
+            self.uncond_scale, self._prepared_groups,
+            isolation=self.regional_isolation, timestep=timestep,
+        )
 
 
 def validate_controls(strength: float, fidelity: float):

@@ -4,6 +4,7 @@ import { hideBackingWidget } from "./preset_controls.js";
 const NODE = "MossModuleControl";
 const MUTE = 2;
 const PREVIOUS_MODE = "moss_module_previous_mode";
+const PREVIOUS_COLLAPSED = "moss_module_previous_collapsed";
 
 function collectModules(graph) {
     const modules = new Map();
@@ -26,12 +27,28 @@ function readStates(widget) {
 
 function applyMute(module, enabled) {
     for (const node of module.nodes) {
-        if (!enabled && node.mode !== MUTE) {
-            node.properties[PREVIOUS_MODE] = node.mode;
-            node.mode = MUTE;
-        } else if (enabled && node.mode === MUTE) {
-            node.mode = node.properties[PREVIOUS_MODE] ?? 0;
-            delete node.properties[PREVIOUS_MODE];
+        if (!enabled) {
+            if (node.mode !== MUTE) {
+                node.properties[PREVIOUS_MODE] = node.mode;
+                node.mode = MUTE;
+            }
+            const alreadyCollapsed = Boolean(node.flags?.collapsed);
+            if (node.properties[PREVIOUS_COLLAPSED] === undefined) {
+                node.properties[PREVIOUS_COLLAPSED] = alreadyCollapsed;
+            }
+            if (!alreadyCollapsed && typeof node.collapse === "function") {
+                try { node.collapse(true); } catch { /* ignore */ }
+            }
+        } else {
+            if (node.mode === MUTE) {
+                node.mode = node.properties[PREVIOUS_MODE] ?? 0;
+                delete node.properties[PREVIOUS_MODE];
+            }
+            const wasCollapsed = node.properties[PREVIOUS_COLLAPSED] === true;
+            delete node.properties[PREVIOUS_COLLAPSED];
+            if (!wasCollapsed && node.flags?.collapsed && typeof node.collapse === "function") {
+                try { node.collapse(false); } catch { /* ignore */ }
+            }
         }
         node.setDirtyCanvas?.(true, true);
     }
@@ -69,7 +86,7 @@ function mountController(node) {
             state.className = "mcr-module-state";
             const showState = active => {
                 button.setAttribute("aria-pressed", String(active));
-                state.textContent = active ? "执行" : "静音";
+                state.textContent = active ? "执行" : "静音 · 已折叠";
             };
             showState(enabled);
             button.append(label, state);

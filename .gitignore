@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 *.safetensors
+*.safetensors.orig
 *.log
 .venv/
 node_modules/

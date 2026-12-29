@@ -8,7 +8,8 @@ export function studioLayout() {
       <div class="mws-actions">
         <button type="button" class="mws-btn" data-id="importFiles">添加图片</button>
         <button type="button" class="mws-btn" data-id="folder">导入文件夹</button>
-        <button type="button" class="mws-btn mws-btn-primary" data-id="done">保存并关闭</button>
+        <button type="button" class="mws-btn mws-btn-primary" data-id="save">保存</button>
+        <button type="button" class="mws-btn" data-id="done">关闭</button>
       </div>
     </header>
 
@@ -17,6 +18,7 @@ export function studioLayout() {
         <div class="mws-row">
           <select class="mws-select" data-id="group" aria-label="图片分组"></select>
           <button type="button" class="mws-btn" data-id="selectGroup">全选本组</button>
+          <button type="button" class="mws-btn" data-id="clearGroup" title="清除当前分组（或已勾选图片）的全部遮罩">清除组遮罩</button>
         </div>
         <div class="mws-row">
           <select class="mws-select" data-id="filter" aria-label="筛选">
@@ -41,6 +43,7 @@ export function studioLayout() {
             <option value="mask">仅遮罩</option>
           </select>
           <button type="button" class="mws-btn" data-id="edit">编辑遮罩</button>
+          <button type="button" class="mws-btn" data-id="clearCard" title="清除当前图片的全部特征遮罩">清除遮罩</button>
         </div>
         <div class="mcr-mask-toolbar mws-drawing-tools" data-id="drawingTools" aria-label="绘制工具" hidden></div>
         <div class="mws-stage" data-id="stage"></div>
@@ -71,7 +74,19 @@ export function studioLayout() {
             <option value="1536">1536（最长边）</option>
           </select>
         </label>
+        <label class="mws-field">
+          <span>组多视角烘焙增广（单图/多图均支持）</span>
+          <select class="mws-select" data-id="multiview" aria-label="多视角烘焙增广">
+            <option value="off">关闭（仅原图）</option>
+            <option value="standard">3D多视角增广（标准 · 侧视+特写）</option>
+            <option value="high">3D多视角精修（高精度 · 全视角+特写+均衡）</option>
+          </select>
+        </label>
 
+        <label class="mws-check">
+          <input type="checkbox" data-id="useVlm" checked />
+          <span data-id="useVlmLabel">VLM 语义辅助绘制遮罩（常开，支持自定义特征）</span>
+        </label>
         <label class="mws-check">
           <input type="checkbox" data-id="byGroup" checked />
           <span>按组处理（每张图使用各自已设置的特征）</span>

@@ -1,7 +1,7 @@
 // tests/stick_figure.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inferStickFigure } from '../web/stick_figure.js';
+import { completeFullBodyJoints, inferStickFigure } from '../web/stick_figure.js';
 
 function circle(cx, cy, r, n = 16) {
   const pts = [];
@@ -264,4 +264,38 @@ test('a folded arm shaped like a loop is not discarded as another head', () => {
   const j = inferStickFigure([head, torso, foldedArm], 1).joints;
   assert.ok(j.rw, 'expected rw for looped arm');
   assert.ok(j.re, 'expected re for looped arm');
+});
+
+test('classic 4-stroke stick figure (unclosed head + torso + 1-stroke cross arms + 1-stroke V legs) recovers all 14 joints', () => {
+  // Slightly unclosed head arc (0 .. 1.65*PI)
+  const openHead = [];
+  for (let i = 0; i <= 10; i++) {
+    const a = (i / 10) * Math.PI * 1.65;
+    openHead.push([0.5 + Math.cos(a) * 0.07, 0.16 + Math.sin(a) * 0.07]);
+  }
+  const torso = line(0.5, 0.25, 0.5, 0.56);
+  // Single continuous horizontal stroke across neck for both arms
+  const crossArms = line(0.24, 0.30, 0.76, 0.30, 12);
+  // Single continuous inverted-V stroke for both legs: left ankle -> hips -> right ankle
+  const vLegs = [...line(0.36, 0.88, 0.50, 0.56, 6), ...line(0.50, 0.56, 0.64, 0.88, 6).slice(1)];
+
+  const j = inferStickFigure([openHead, torso, crossArms, vLegs], 1).joints;
+  for (const key of ['nose', 'neck', 'rs', 're', 'rw', 'ls', 'le', 'lw', 'rh', 'rk', 'ra', 'lh', 'lk', 'la']) {
+    assert.ok(j[key], `expected joint ${key} from 4-stroke stick figure`);
+  }
+  assertNear(j.rw, [0.24, 0.30], 0.03, 'rw');
+  assertNear(j.lw, [0.76, 0.30], 0.03, 'lw');
+  assertNear(j.ra, [0.36, 0.88], 0.03, 'ra');
+  assertNear(j.la, [0.64, 0.88], 0.03, 'la');
+});
+
+test('3-stroke half-body stick figure works cleanly and completeFullBodyJoints fills legs', () => {
+  const head = circle(0.5, 0.22, 0.08);
+  const torso = line(0.5, 0.31, 0.5, 0.65);
+  const crossArms = line(0.22, 0.36, 0.78, 0.36, 10);
+  const half = inferStickFigure([head, torso, crossArms], 0.75);
+  assert.ok(half.joints.nose && half.joints.neck && half.joints.rw && half.joints.lw);
+  assert.equal(half.joints.ra, undefined);
+  const full = completeFullBodyJoints(half, 0.75);
+  assert.equal(Object.keys(full.joints).length, 14);
 });

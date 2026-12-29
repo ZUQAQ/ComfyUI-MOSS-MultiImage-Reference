@@ -77,6 +77,7 @@ export class LayerEditor {
     this.onClose = onClose || (() => {});
     this.imageUrl = opts.imageUrl || '';
     this.paletteFor = opts.paletteFor || (() => '#ff0000');
+    this.segmentPoints = typeof opts.segmentPoints === 'function' ? opts.segmentPoints : null;
     this.initialBox = opts.initialBox;
     this.fitViewportHeight = opts.fitViewportHeight;
     this.fitViewport = opts.fitViewport;
@@ -104,6 +105,9 @@ export class LayerEditor {
     this._edit = { w: 0, h: 0 };
     this._source = null;
     this._ready = false;
+    this._wandPoints = [];
+    this._wandSeq = 0;
+    this._wandBusy = false;
 
   }
 
@@ -203,11 +207,64 @@ export class LayerEditor {
     return { x: ex, y: ey };
   }
 
+  _clearWandPoints(rerender = false) {
+    this._wandPoints = [];
+    this._wandSeq++;
+    this._wandBusy = false;
+    if (rerender && this._ready) {
+      this._renderCanvas();
+      if (!this.readOnly) this.renderToolbar();
+    }
+  }
+
+  async _runWandSegment(featureName) {
+    if (!this.segmentPoints || !this._source || !this._wandPoints.length) return;
+    const seq = ++this._wandSeq;
+    this._wandBusy = true;
+    if (this._status) this._status.textContent = `SAM2 点选分割「${featureName}」中…`;
+    const scaleX = (this._source.naturalWidth || this._edit.w) / Math.max(1, this._edit.w);
+    const scaleY = (this._source.naturalHeight || this._edit.h) / Math.max(1, this._edit.h);
+    const points = this._wandPoints.map(pt => [
+      Math.round(pt.x * scaleX),
+      Math.round(pt.y * scaleY),
+    ]);
+    const labels = this._wandPoints.map(pt => pt.label);
+    try {
+      const data = await this.segmentPoints(this.card.file, points, labels);
+      if (seq !== this._wandSeq || this.destroyed || this._currentFeature()?.name !== featureName) return;
+      this._wandBusy = false;
+      if (data?.mask) {
+        await this.replaceLayerMask(featureName, data.mask);
+        if (seq !== this._wandSeq || this.destroyed) return;
+        if (this._status) this._status.textContent = `点选完成（${points.length} 点 · 左键加选 / 右键排除）`;
+      } else if (this._status) {
+        this._status.textContent = 'SAM2 未返回有效区域，请继续点选或调整位置';
+      }
+    } catch (err) {
+      if (seq !== this._wandSeq || this.destroyed) return;
+      this._wandBusy = false;
+      if (this._status) this._status.textContent = err?.message || '点选抠图失败';
+    }
+  }
+
   _onPointerDown(ev) {
     if (!this._ready || this.readOnly || this.previewExtract || this._pointer || ev.button === 1) return;
     const f = this._currentFeature();
     if (!f || this.readOnly || this.previewExtract || this._pointer) return;
     if (this.locked.has(f.name)) { this._status.textContent = '当前图层已锁定'; return; }
+    if (this.tool === 'wand') {
+      if (!this.segmentPoints) {
+        if (this._status) this._status.textContent = '当前环境未启用 SAM2 点选抠图';
+        return;
+      }
+      if (ev.button !== 0 && ev.button !== 2) return;
+      const p = this._toEditCoords(ev);
+      this._wandPoints.push({ x: p.x, y: p.y, label: ev.button === 0 ? 1 : 0 });
+      this.render();
+      if (!this.readOnly) this.renderToolbar();
+      void this._runWandSegment(f.name);
+      return;
+    }
     this._pushHistory(f.name);
     const p = this._toEditCoords(ev);
     this._pointer = { id: ev.pointerId, last: p, erase: ev.button === 2 || this.tool === 'erase' };
@@ -361,6 +418,32 @@ export class LayerEditor {
       }
     }
     ctx.putImageData(image, 0, 0);
+    if (this._wandPoints.length) {
+      ctx.save();
+      for (const pt of this._wandPoints) {
+        const cx = (pt.x + 0.5) * width / Math.max(1, w);
+        const cy = (pt.y + 0.5) * height / Math.max(1, h);
+        const r = Math.max(5, Math.min(9, Math.round(Math.min(width, height) * 0.012)));
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fillStyle = pt.label ? '#22c55e' : '#ef4444';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(cx - r * 0.45, cy);
+        ctx.lineTo(cx + r * 0.45, cy);
+        if (pt.label) {
+          ctx.moveTo(cx, cy - r * 0.45);
+          ctx.lineTo(cx, cy + r * 0.45);
+        }
+        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
   }
 
   _effectiveRaw(name) {
@@ -416,21 +499,52 @@ export class LayerEditor {
     historyControls.append(undo, redo);
     if (this.layersPanel) {
       const setTool = value => {
+        if (this.tool === 'wand' && value !== 'wand' && this._wandPoints.length) {
+          this._clearWandPoints(false);
+          this.render();
+        }
         this.tool = value;
         draw.setAttribute('aria-pressed', String(value === 'paint'));
         erase.setAttribute('aria-pressed', String(value === 'erase'));
+        if (wand) wand.setAttribute('aria-pressed', String(value === 'wand'));
+        this._showDrawingStatus();
       };
       const draw = mkBtn('画笔', () => setTool('paint'));
       const erase = mkBtn('橡皮', () => setTool('erase'));
+      const wand = this.segmentPoints ? mkBtn('点选抠图', () => setTool('wand')) : null;
+      if (wand) wand.title = 'SAM2.1 点选抠图：左键点选保留，右键点选排除';
       setTool(this.tool);
       brushControls.append(draw, erase);
+      if (wand) brushControls.append(wand);
+      if (this.tool === 'wand' && this._wandPoints.length) {
+        brushControls.append(mkBtn('清点', () => this._clearWandPoints(true)));
+      }
       this._historyButtons = [[undo, this.history], [redo, this.future]];
       this._syncHistoryButtons();
     } else {
       brushControls.append(mkBtn(this.tool === 'paint' ? '画笔' : '橡皮', () => {
+        if (this.tool === 'wand') this._clearWandPoints(false);
         this.tool = this.tool === 'paint' ? 'erase' : 'paint';
         this.renderToolbar();
+        this.render();
       }));
+      if (this.segmentPoints) {
+        const wand = mkBtn('点选抠图', () => {
+          if (this.tool === 'wand') {
+            this._clearWandPoints(false);
+            this.tool = 'paint';
+          } else {
+            this.tool = 'wand';
+          }
+          this.renderToolbar();
+          this.render();
+        }, 'mcr-mini-btn' + (this.tool === 'wand' ? ' is-active' : ''));
+        wand.title = 'SAM2.1 点选抠图：左键点选保留，右键点选排除';
+        brushControls.append(wand);
+        if (this.tool === 'wand' && this._wandPoints.length) {
+          brushControls.append(mkBtn('清点', () => this._clearWandPoints(true)));
+        }
+      }
     }
     historyControls.append(mkBtn('清除当前', () => this._clearCurrent()));
 
@@ -512,6 +626,7 @@ export class LayerEditor {
       nameBtn.classList.toggle('is-active', i === this.selected);
       nameBtn.textContent = f.name;
       nameBtn.addEventListener('click', () => {
+        if (this.selected !== i) this._clearWandPoints(false);
         this.selected = i;
         this._renderAll();
         if (this.layersPanel) this._layerList.children[i]?.querySelector('.mcr-layer-name')?.focus();
@@ -576,16 +691,21 @@ export class LayerEditor {
   }
 
   _showDrawingStatus() {
-    this._status.textContent = this.layersPanel && this.previewExtract
-      ? '正在查看提取区域。取消勾选后继续绘制。' : '蒙版随工作流保存';
+    if (this.layersPanel && this.previewExtract) {
+      this._status.textContent = '正在查看提取区域。取消勾选后继续绘制。';
+    } else if (this.tool === 'wand') {
+      this._status.textContent = '点选抠图：左键加选（绿+），右键排除（红-），可连续点选精修';
+    } else {
+      this._status.textContent = '蒙版随工作流保存';
+    }
   }
 
   _clearCurrent() {
     const f = this._currentFeature();
     if (!f) return;
     if (this.locked.has(f.name)) { this._status.textContent = '当前图层已锁定'; return; }
-    this._ensureMigrated();
-    this._pushHistory();
+    this._clearWandPoints(false);
+    this._pushHistory(f.name);
     const st = this._states.get(f.name);
     st.raw = new Uint8Array(this._edit.w * this._edit.h);
     st.dirty = true;
@@ -621,6 +741,8 @@ export class LayerEditor {
 
   destroy() {
     this.destroyed = true;
+    this._wandSeq++;
+    this._wandPoints = [];
     this._resizeObserver?.disconnect();
     this.abort.abort();
     this.commit();

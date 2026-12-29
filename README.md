@@ -1,4 +1,15 @@
-# MOSS 角色预设（ComfyUI 多图参考 / 角色重绘）
+# MOSS 角色预设 v2.0.0（ComfyUI 多图参考 / 预设管理 / 语义与指令重绘）
+
+> **当前版本：`v2.0.0`** ｜ 完整更新日志见 [**CHANGELOG.md**](CHANGELOG.md) ｜ 旧版 v1 压缩包见 [**`archive/ComfyUI-MOSS-MultiImage-Reference-v1.zip`**](archive/ComfyUI-MOSS-MultiImage-Reference-v1.zip)（同时保留 `v1` 分支与 `v0.1.0`–`v0.2.1` 标签）。
+
+## v2.0.0 新增与核心特性
+
+- **模块化特征库与纯配置预设管理（`MossPresetManager`）**：单特征独立文件存储、纯 JSON 自由组合跨角色特征、多对多可复用特征分组与可放大预览图、逐特征蒸馏压缩（FP8 / Hadamard-INT4 / 冗余合并+INT4，支持原版备份与还原）、旧版单文件预设一键拆分，以及单特征默认描述词在线编辑。
+- **全能视觉识别 + 多模型混合特征发现 + SAM2.1 精修**：支持 `GroundingDINO-base` / `Florence-2-large` + `SAM2.1`（CUDA 加速）、小物体高分辨率裁切二次精修（Crop-and-Refine）、遮罩编辑器 **SAM2.1 交互式点选抠图**（左键保留/右键排除）、常开 VLM 语义辅助绘制，以及参考图分组/单卡一键 **「识别总特征」**（`VLM + GroundingDINO + Florence-2 + FaceParsing` 混合交叉投票，逐图识别并自动写入描述词）。
+- **多角色防串色、3D 多视角烘焙与空间景深**：生成控制新增 Z 轴景深与空间布局翻译、多角色自注意力防串色隔离（Regional Self-Attn Isolation）、单图/多图组 3D 多视角增广烘焙，以及 5 套姿态模板 + 4 笔火柴人骨架编辑器。
+- **对话式「指令改图」与无蒙版语义重绘**：新增 `MossInstructionEdit` 多轮对话改图节点（支持 `(特征名)` / `[锁:部位]` / `/局部` `/全局` 行内语法，内置 VLM / 外部 API / 离线规则三层回退）与无蒙版直接语义重绘。
+- **低显存与硬件加速**：新增 **8G 显存按层流式载入** 模式与 **RTX 50 系加速优化**（SageAttention 2 自动路由与回退）。
+- **统一工作流 v2 与原生 UI 体验**：全新 [workflows/moss-unified-v2.json](workflows/moss-unified-v2.json) 一键切换生图 / 重绘 / 指令改图；角色制作工作台支持单图/组清除遮罩、编辑态右侧停靠特征图层、拆分「保存 / 关闭」按钮，全面适配 ComfyUI Desktop (Electron) 原生 `<dialog>` 与 0.50 接口。
 
 用多张参考图给一个角色做一份可反复调用的预设：把脸、头发、服装、帽子等部位分别提取成参考特征，再按特征开关决定新画面读取哪些视觉信息。项目同时提供**生图**与**手绘局部重绘**工作台，附带的统一工作流可在同一画布中切换「生图 / 重绘」两个大区块。预热复用 SnapRef Moss PRE1 的适配器权重，示例工作流使用官方 MOSS-Image SFT INT8，在 ComfyUI 0.47.5 上已实测出图。
 
@@ -30,7 +41,7 @@
 
 ## 工作流
 
-推荐直接使用 [统一工作流](workflows/moss-unified.json)：
+推荐直接使用 v2.0.0 全功能模板 [统一工作流 v2](workflows/moss-unified-v2.json)（同时保留经典双区版 [统一工作流](workflows/moss-unified.json)）：
 
 - 生图输出旁边就是重绘工作台，两者共用模型加载器。在「MOSS 模块中控」独立控制每个模块是否执行。默认开启生图、静音重绘。重绘工作台里的「选择底图」可从历史出图、输入图片或本地上传选择底图，也可点「用最近成图」载入刚生成的图片。
 - **生图区**。简略模式用多张参考图提取角色主体，实验模式支持多特征提取和追加。打开「生成控制」后可在「作用域」和「骨架」之间切换，两项草稿通过底部的「保存并关闭」一并保存。
@@ -79,6 +90,23 @@
 「保持原貌」将所有组强度恢复为 1。「更换服装」关闭服装组，其余组设为 1，请在提示词中描述新的穿着。「仅保留面部」保留脸、眼睛等面部组。快捷模式通过特征名称匹配，自定义名称可能需要手动调节。快捷模式和滑块会写入当前工作流，不会修改预设文件。
 
 「识别设置」中可选精度和模型，新图片默认优先使用已安装的衣服解析模型。识别不准时可手绘。「设备推荐与适配器」可查看设备信息并应用推荐值。
+
+### 可选：独立 Qwen-VL 辅助识别
+
+自动识别会优先复用最近的 Qwen3.5 VLM；如需更强或更稳定的特征理解，可以把辅助识别接到独立的 Qwen-VL，**不要替换生图用的 `qwen3.5_9b` 文本编码器**。外部接口采用 OpenAI 兼容 `/chat/completions`，模型需按提示返回 JSON `box_yxyx` 归一化坐标（`qwen3-vl*` / `qwen2.5-vl*` 均可尝试，以实际服务为准）：
+
+```bash
+# Windows cmd 用 set，Linux/macOS 用 export；修改后重启 ComfyUI
+export MOSS_VLM_PROVIDER=external   # auto | clip | external
+export MOSS_VLM_API_URL=http://127.0.0.1:11434/v1
+export MOSS_VLM_API_MODEL=qwen3-vl:8b
+export MOSS_VLM_API_KEY=...         # 本地服务可留空
+export MOSS_VLM_ALL=1               # 可选：所有特征都经 VLM 复核，而不只补识别/自定义特征
+export MOSS_VLM_IMAGE_SIZE=768      # 可选：内置 VLM 输入长边，默认 512
+export MOSS_VLM_API_IMAGE_SIZE=1024 # 可选：外部 VLM 输入长边，默认 896
+```
+
+`external` 会优先外部接口并在失败时回退内置 VLM；`clip` 只用内置编码器；`auto` 维持内置优先。VLM 返回同一特征的多个实例框时会自动合并到该特征的遮罩。
 
 ## 可选：模型级部位识别权重
 

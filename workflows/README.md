@@ -1,6 +1,19 @@
 # 工作流说明
 
-## 推荐：`moss-unified.json`
+## 推荐（v2.0.0 主力）：`moss-unified-v2.json`
+
+v2.0.0 全功能统一工作流，由「MOSS 模块中控」一键切换 **生图 / 局部与语义重绘 / 对话式指令改图** 三大模块，共用 UNET / CLIP / VAE 加载器与 **MOSS 预设管理** 节点：
+
+| 区块 | 主要节点 | 用途 |
+| --- | --- | --- |
+| 预设管理 | `MossPresetManager` | 独立特征库、多对多可复用分组、特征描述编辑、逐特征蒸馏压缩与纯 JSON 组合配置 |
+| 生图 | `MossReferenceCards` → `MossGenerationControl` → `MossCharacterPresetImage` → `SaveImage` | 参考图分组、混合模型逐图特征识别与自动描述词、SAM2.1 点选抠图、作用域景深、多角色防串色、火柴人骨架与角色生图 |
+| 重绘 | `MossRepaintStudio` | 局部涂选重绘与无蒙版直接语义重绘 |
+| 指令改图 | `MossInstructionEdit` | 对话式多轮自然语言指令改图（复用内置 VLM 编码器或外部 API） |
+
+---
+
+## 经典版（生图 + 重绘双区）：`moss-unified.json`
 
 一个工作流同时包含「生图」与「重绘」两个大区块，共用 UNET / CLIP / VAE 加载器。
 

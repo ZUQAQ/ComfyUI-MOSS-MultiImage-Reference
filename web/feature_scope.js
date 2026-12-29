@@ -63,9 +63,19 @@ function generationSize(width, height, canvasWidth, canvasHeight) {
   return best;
 }
 
+function safeInputNode(node, slot) {
+  if (!node?.graph || slot == null || slot < 0) return null;
+  try { return node.getInputNode?.(slot) ?? null; } catch { return null; }
+}
+
+function safeOutputNodes(node, slot = 0) {
+  if (!node?.graph) return [];
+  try { return node.getOutputNodes?.(slot) || []; } catch { return []; }
+}
+
 function openScopeDialog(node, widget, onSaved) {
   const get = name => node.widgets.find(w => w.name === name);
-  const target = (node.getOutputNodes?.(0) || []).find(n => n.comfyClass === "MossCharacterPresetImage");
+  const target = safeOutputNodes(node, 0).find(n => n.comfyClass === "MossCharacterPresetImage");
   const subjectWidget = get("subject_scope");
   const simple = Boolean(subjectWidget && isSimple(target));
   let savedSubject;
@@ -146,7 +156,7 @@ function openScopeDialog(node, widget, onSaved) {
   promptInput.maxLength = 4000;
   promptInput.placeholder = "例如：少女戴着帽子，留着金色长发，穿蓝色外套";
   const promptSlot = target?.inputs.findIndex(input => input.name === "prompt");
-  const promptNode = promptSlot >= 0 ? target.getInputNode?.(promptSlot) : null;
+  const promptNode = safeInputNode(target, promptSlot);
   promptInput.value = String(promptNode?.widgets?.find(w => w.name === "value")?.value ??
     target?.widgets?.find(w => w.name === "prompt")?.value ?? "");
   promptLabel.append(promptInput);
@@ -336,7 +346,8 @@ function openScopeDialog(node, widget, onSaved) {
   }
 
   function savePose(pose) {
-    let sketch = node.getInputNode(poseSlot);
+    if (!node?.graph) throw new Error("节点未挂载到工作流画布，请刷新后重试。");
+    let sketch = safeInputNode(node, poseSlot);
     if (sketch && sketch.comfyClass !== POSE_NODE_CLASS) {
       throw new Error("请连接一个 MOSS 骨架草图节点后重试。");
     }
@@ -346,7 +357,7 @@ function openScopeDialog(node, widget, onSaved) {
       sketch.pos = [node.pos[0] - sketch.size[0] - 40, node.pos[1]];
       node.graph.add(sketch);
       sketch.connect(1, node, poseSlot);
-      if (node.getInputNode(poseSlot) !== sketch) {
+      if (safeInputNode(node, poseSlot) !== sketch) {
         node.graph.remove(sketch);
         throw new Error("无法连接骨架草图节点。");
       }
@@ -365,7 +376,7 @@ function openScopeDialog(node, widget, onSaved) {
       return;
     }
     if (!poseBrush) {
-      const sketch = node.getInputNode(poseSlot);
+      const sketch = safeInputNode(node, poseSlot);
       let initial;
       try {
         initial = JSON.parse(sketchWidget(sketch, "skeleton_json")?.value || "null");

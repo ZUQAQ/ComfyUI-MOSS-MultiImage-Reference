@@ -8,7 +8,7 @@ class MossModuleControl:
 
     RETURN_TYPES = ()
     FUNCTION = "run"
-    CATEGORY = "角色预设"
+    CATEGORY = "MOSS/核心"
     DESCRIPTION = "在同一工作流内独立启用或静音各模块。"
 
     def run(self, module_states="{}"):
