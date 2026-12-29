@@ -100,9 +100,11 @@ export function buildFeatureGroupBuckets(features, groups) {
     buckets.push(bucket);
   }
 
-  const ungrouped = { name: "", previews: [], active_preview: 0, members: [], features: [], total_bytes: 0 };
+  const allBucket = { name: "", previews: [], active_preview: 0, members: [], features: [], total_bytes: 0 };
   for (const f of features || []) {
     const key = featureKeyOf(f);
+    allBucket.features.push(f);
+    allBucket.total_bytes += Number(f?.storage_bytes) || 0;
     const explicitGroups = Array.isArray(f?.groups) && f.groups.length
       ? f.groups
       : (String(f?.group || "").trim() ? [String(f.group).trim()] : []);
@@ -122,12 +124,9 @@ export function buildFeatureGroupBuckets(features, groups) {
         }
         groupedKeys.add(key);
       }
-    } else if (!groupedKeys.has(key)) {
-      ungrouped.features.push(f);
-      ungrouped.total_bytes += Number(f?.storage_bytes) || 0;
     }
   }
-  if (ungrouped.features.length) buckets.push(ungrouped);
+  if (allBucket.features.length) buckets.push(allBucket);
   return buckets;
 }
 

@@ -1064,7 +1064,7 @@ function mountPresetManager(node, host) {
 
     const titleWrap = el("div", "mpm-fg-title-wrap");
     titleWrap.append(
-      el("span", "mpm-fg-title", isNamed ? bucket.name : "未分组"),
+      el("span", "mpm-fg-title", isNamed ? bucket.name : "全部特征"),
       el("span", "mpm-fg-meta", `${bucket.features.length} 特征 · ${formatBytes(bucket.total_bytes)}`)
     );
 
@@ -1175,11 +1175,11 @@ function mountPresetManager(node, host) {
 
       const delGroupBtn = el("button", "mpm-btn mpm-mini mpm-danger", "删组");
       delGroupBtn.type = "button";
-      delGroupBtn.title = "删除该特征分组（组内特征文件不会删除，会回到未分组）";
+      delGroupBtn.title = "删除该特征分组（组内特征文件不会删除，仍保留在「全部特征」中）";
       delGroupBtn.onclick = async () => {
         const ok = await openConfirmDialog({
           title: `删除分组 · ${bucket.name}`,
-          message: `确认删除分组「${bucket.name}」吗？该组内的特征文件不会被删除，而是移回「未分组」。`,
+          message: `确认删除分组「${bucket.name}」吗？该组内的特征文件不会被删除，仍保留在「全部特征」中。`,
           confirmText: "确认删除分组",
           danger: true,
           doubleConfirm: true,
@@ -1187,7 +1187,7 @@ function mountPresetManager(node, host) {
         if (!ok) return;
         try {
           await callGroupsApi({ action: "delete", name: bucket.name });
-          status.textContent = `已删除分组「${bucket.name}」（特征已移回未分组）。`;
+          status.textContent = `已删除分组「${bucket.name}」（特征保留在全部特征中）。`;
           await reloadLibrary(state.activeConfigName);
         } catch (err) { status.textContent = err?.message || "删除分组失败"; }
       };

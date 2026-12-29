@@ -82,5 +82,6 @@ test("buildFeatureGroupBuckets supports reusable many-to-many membership, empty 
   assert.equal(buckets[2].name, "空分组");
   assert.equal(buckets[2].features.length, 0);
   assert.equal(buckets[3].name, "");
-  assert.equal(buckets[3].features.length, 1);
+  assert.equal(buckets[3].features.length, 3);
+  assert.equal(buckets[3].total_bytes, 3500);
 });
