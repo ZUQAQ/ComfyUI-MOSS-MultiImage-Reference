@@ -657,15 +657,36 @@ export function presetToolbar(node, { button, el, label }) {
     change();
   });
 
+  function hasPresetManagerInGraph() {
+    if (hasPresetConfigConnected()) return true;
+    try {
+      const nodes = node?.graph?._nodes || [];
+      return nodes.some(n => n?.comfyClass === "MossPresetManager");
+    } catch {
+      return false;
+    }
+  }
+
+  function refreshPresetManagers(preferredConfig = "") {
+    try {
+      const nodes = node?.graph?._nodes || [];
+      for (const n of nodes) {
+        if (n?.comfyClass === "MossPresetManager") {
+          n.__mossPresetManager?.reload?.(preferredConfig);
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
   // The save action extracts reference features without running generation.
   function openCreate() {
     const dialog = el("dialog", "mcr-dialog");
     const header = el("header");
-    header.append(el("strong", "", "新建预设"), button("关闭", () => dialog.close()));
+    header.append(el("strong", "", "新建角色 / 特征分组"), button("关闭", () => dialog.close()));
     const body = el("div", "mcr-create-body");
     const name = el("input", "mcr-toolbar-text");
     name.type = "text";
-    name.placeholder = "角色名，例如 Mira";
+    name.placeholder = "角色名（同时作为特征库分组名），例如 柏妮思";
     name.value = picker.value === NEW ? (newName.value || "").trim() : "";
     const adapterPick = el("select", "mcr-toolbar-select");
     fill(adapterPick, adapter.options?.values, adapter.value);
@@ -673,16 +694,19 @@ export function presetToolbar(node, { button, el, label }) {
     nameRow.append(name);
     const adapterRow = el("label", "mcr-field", "SnapRef 适配器");
     adapterRow.append(adapterPick);
-    const notice = el("p", "", isSimple(node)
+    const saveToLibrary = hasPresetManagerInGraph();
+    const notice = el("p", "", saveToLibrary
+      ? "提取参考图特征并直接保存到特征库：自动创建同名分组，特征按「组名+特征名」命名并刷新预设管理。"
+      : isSimple(node)
       ? "将启用的参考图提取为一个角色预设。保存后填写提示词即可生成角色。"
       : "提取已启用参考图中的特征并保存预设。之后可在已有预设上添加新特征，再绘制作用域并生图。");
     const advanced = el("details");
     advanced.append(el("summary", "", "高级设置"), adapterRow);
     body.append(nameRow, advanced, notice);
     const actions = el("div", "mcr-dialog-actions");
-    actions.append(button("提取并保存预设", () => {
+    actions.append(button("提取并保存角色", () => {
       const value = name.value.trim().replace(/\.safetensors$/i, "");
-      if (!value || picker.options?.values?.includes(value + ".safetensors")) {
+      if (!value || (!saveToLibrary && picker.options?.values?.includes(value + ".safetensors"))) {
         notice.textContent = value ? "角色已存在，请换一个名字。" : "请先填角色名。";
         name.focus();
         return;
@@ -696,7 +720,7 @@ export function presetToolbar(node, { button, el, label }) {
       change();
       sync();
       dialog.close();
-      queueWarmup("generate");
+      queueWarmup("generate", saveToLibrary ? value : "");
     }, "mcr-warmup"));
     dialog.append(header, body, actions);
     dialog.addEventListener("close", () => dialog.remove(), { once: true });
@@ -822,7 +846,7 @@ export function presetToolbar(node, { button, el, label }) {
   }
 
   let submitting = false;
-  async function queueWarmup(kind) {
+  async function queueWarmup(kind, saveCharName = "") {
     if (!warmup || submitting) return;
     const creating = kind === "generate";
     if (!creating) {
@@ -836,21 +860,32 @@ export function presetToolbar(node, { button, el, label }) {
     submitting = true;
     const selected = picker.value;
     const requestedName = newName.value;
+    const saveCharWidget = widget("save_character");
     status.textContent = "正在检查参考图和选区大小…";
     try {
       if (!await checkBudget() || selected !== picker.value || requestedName !== newName.value) {
         status.textContent = "已取消保存。";
         return;
       }
-      status.textContent = "正在提交保存任务…";
+      status.textContent = saveCharName
+        ? `正在提取角色「${saveCharName}」特征并写入特征库…`
+        : "正在提交保存任务…";
+      if (saveCharWidget) {
+        saveCharWidget.value = saveCharName || "";
+        saveCharWidget.callback?.(saveCharWidget.value);
+      }
       warmup.value = true;
       const queued = await app.queuePrompt(0, 1, {queueNodeIds: [String(node.id)]});
       if (queued === false) throw new Error("请检查工作流连线和必填参数。");
-      if (status.textContent === "正在提交保存任务…") status.textContent = "已提交，请等待角色保存完成。";
+      if (status.textContent.startsWith("正在")) status.textContent = "已提交，请等待角色保存完成。";
     } catch (error) {
       status.textContent = "排队失败：" + error.message;
     } finally {
       warmup.value = false;
+      if (saveCharWidget) {
+        saveCharWidget.value = "";
+        saveCharWidget.callback?.("");
+      }
       submitting = false;
     }
   }
@@ -902,6 +937,13 @@ export function presetToolbar(node, { button, el, label }) {
     }
     const notice = output?.moss_scope_notice?.[0];
     if (notice) status.textContent = (status.textContent ? status.textContent + " · " : "") + notice;
+    const savedChar = output?.moss_saved_character?.[0];
+    const savedCfg = output?.moss_saved_config?.[0];
+    if (savedChar) {
+      const featCount = output?.moss_saved_features?.[0];
+      status.textContent = `✓ 已创建角色「${savedChar}」并写入特征库（分组：${savedChar}${featCount ? ` · ${featCount} 项特征` : ""}）`;
+      refreshPresetManagers(savedCfg || "");
+    }
     const target = output?.moss_saved?.[0];
     if (target) {
       if (picker.value === NEW && newName.value.trim() + ".safetensors" === target) {

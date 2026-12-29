@@ -201,12 +201,24 @@ class MossCharacterPresetImage(io.ComfyNode):
             grouped = {}
             for src in baked.sources:
                 grouped.setdefault(src.name, []).append(src)
+            all_card_previews: list[str] = []
+            for card in (cards or {}).values():
+                if isinstance(card, dict) and card.get("enabled", True) and card.get("file"):
+                    ref = f"input:{str(card['file']).strip()}"
+                    if ref not in all_card_previews:
+                        all_card_previews.append(ref)
             saved_items = []
             high_mv = any(isinstance(c, dict) and c.get("multiview_mode") == "high" for c in (cards or {}).values())
             for feat_name, feat_sources in grouped.items():
                 keep = torch.cat([s.indices for s in feat_sources]).unique(sorted=True)
                 sliced_kv = baked.kv.index_select(3, keep).contiguous()
-                remapped = tuple(_replace(s, indices=torch.searchsorted(keep, s.indices)) for s in feat_sources)
+                group_name = char_name
+                raw_stored = feat_name if feat_name.startswith(group_name) else f"{group_name}{feat_name}"
+                stored_feat_name = validate_name(raw_stored, "特征名称")
+                remapped = tuple(
+                    _replace(s, name=stored_feat_name, indices=torch.searchsorted(keep, s.indices))
+                    for s in feat_sources
+                )
                 single = CharacterPreset(sliced_kv, remapped, identity)
                 if high_mv and single.kv.shape[3] >= 64:
                     from .kv_distill import merge_redundant_tokens
@@ -214,19 +226,26 @@ class MossCharacterPresetImage(io.ComfyNode):
                 save_feature_preset(
                     preset_dir,
                     char_name,
-                    feat_name,
+                    stored_feat_name,
                     single,
                     prompt=manual_descriptions.get(feat_name) or descriptions.get(feat_name),
-                    group=inherited_groups.get(feat_name, "") or None,
-                    previews=inherited_previews.get(feat_name) or None,
+                    group=group_name,
+                    previews=inherited_previews.get(feat_name) or all_card_previews or None,
                 )
                 saved_items.append({
-                    "character": char_name, "feature": feat_name, "alias": feat_name,
+                    "character": char_name, "feature": stored_feat_name, "alias": stored_feat_name,
                     "enabled": True, "weight": 1.0, "prompt": "",
                 })
             cfg_name = validate_name((new_name or "").strip() or char_name, "预设配置名称")
             save_preset_config(preset_dir, cfg_name, {"characters": [char_name], "items": saved_items})
-            return io.NodeOutput(ExecutionBlocker(None), ui={"moss_saved_character": [char_name], "moss_saved_config": [cfg_name]})
+            return io.NodeOutput(
+                ExecutionBlocker(None),
+                ui={
+                    "moss_saved_character": [char_name],
+                    "moss_saved_config": [cfg_name],
+                    "moss_saved_features": [len(saved_items)],
+                },
+            )
 
         if using_config:
             stored, cfg_rev, config_prompts, config_default_strengths = preset_config.assemble(

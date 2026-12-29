@@ -1472,7 +1472,7 @@ function mountPresetManager(node, host) {
   refreshBtn.onclick = () => reloadLibrary(state.activeConfigName);
 
   reloadLibrary(state.activeConfigName);
-  return { reload: () => reloadLibrary(state.activeConfigName) };
+  return { reload: (preferred) => reloadLibrary(preferred || state.activeConfigName) };
 }
 
 app.registerExtension({
