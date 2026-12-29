@@ -380,3 +380,55 @@
 .mcr-group-feature-name { min-width: 52px; }
 .mcr-group-dialog .mcr-dialog-body { max-height: 50vh; }
 .mcr-group-dialog .mcr-weight { width: 60px; flex: 0 0 60px; }
+
+.mcr-create-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--bl-border, rgba(255, 255, 255, 0.14));
+    background: var(--bl-subpanel, rgba(255, 255, 255, 0.04));
+}
+.mcr-create-progress[hidden] {
+    display: none;
+}
+.mcr-create-track {
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--bl-input, rgba(0, 0, 0, 0.35));
+}
+.mcr-create-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: var(--bl-blue, #3b82f6);
+    transition: width 0.25s ease, background-color 0.2s ease;
+}
+.mcr-create-progress.is-done {
+    border-color: rgba(74, 222, 128, 0.45);
+}
+.mcr-create-progress.is-done .mcr-create-fill {
+    background: #22c55e;
+}
+.mcr-create-progress.is-error {
+    border-color: rgba(248, 113, 113, 0.6);
+    background: rgba(239, 68, 68, 0.10);
+}
+.mcr-create-progress.is-error .mcr-create-fill {
+    background: #ef4444;
+}
+.mcr-create-msg {
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--bl-text, #e5e7eb);
+    word-break: break-word;
+}
+.mcr-create-progress.is-done .mcr-create-msg {
+    color: #86efac;
+}
+.mcr-create-progress.is-error .mcr-create-msg {
+    color: #fca5a5;
+}

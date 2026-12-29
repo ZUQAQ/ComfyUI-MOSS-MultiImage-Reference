@@ -236,28 +236,77 @@ function createCardsWidget(node, root) {
     const createChar = createNode("button", "mcr-mini-btn mcr-primary mws-open", "创建角色");
     createChar.type = "button";
     createChar.title = "提取当前参考图特征并保存到特征库（自动建立同名分组，特征按「组名+特征名」命名）";
-    createChar.onclick = () => {
-        if (busy) return;
-        let target = null;
+
+    const createProgressBox = createNode("div", "mcr-create-progress");
+    createProgressBox.hidden = true;
+    createProgressBox.setAttribute("role", "status");
+    createProgressBox.setAttribute("aria-live", "polite");
+    const createTrack = createNode("div", "mcr-create-track");
+    const createFill = createNode("div", "mcr-create-fill");
+    createTrack.appendChild(createFill);
+    const createMsg = createNode("div", "mcr-create-msg", "");
+    createProgressBox.append(createTrack, createMsg);
+
+    function updateCreateProgress({ state = "running", percent = 0, text = "" } = {}) {
+        createProgressBox.hidden = false;
+        createProgressBox.classList.toggle("is-running", state === "running");
+        createProgressBox.classList.toggle("is-done", state === "done");
+        createProgressBox.classList.toggle("is-error", state === "error");
+        const pct = Math.max(0, Math.min(100, Number(percent) || 0));
+        createFill.style.width = `${pct}%`;
+        createMsg.textContent = text || "";
+        createMsg.title = text || "";
+    }
+
+    function findPresetImageNode() {
+        const isTarget = item =>
+            item &&
+            (item.comfyClass === "MossCharacterPresetImage" || item.type === "MossCharacterPresetImage") &&
+            typeof item.__mossOpenCreate === "function";
+        const g = node?.graph || app?.graph;
         if (node?.graph) {
             try {
                 const outs = node.getOutputNodes?.(0) || [];
-                target = outs.find(item => item?.comfyClass === "MossCharacterPresetImage" && typeof item.__mossOpenCreate === "function") || null;
-            } catch { target = null; }
-            if (!target) {
-                try {
-                    target = (node.graph._nodes || []).find(item => item?.comfyClass === "MossCharacterPresetImage" && typeof item.__mossOpenCreate === "function") || null;
-                } catch { target = null; }
-            }
+                const hit = outs.find(isTarget);
+                if (hit) return hit;
+            } catch { /* ignore */ }
         }
+        if (g?._nodes) {
+            try {
+                const hit = g._nodes.find(isTarget);
+                if (hit) return hit;
+            } catch { /* ignore */ }
+        }
+        return null;
+    }
+
+    createChar.onclick = () => {
+        if (busy) {
+            updateCreateProgress({ state: "running", percent: 20, text: "当前正在处理参考图，请等待完成后再创建角色。" });
+            return;
+        }
+        const enabledCards = [...cards.values()].filter(c => c.enabled && c.file);
+        if (!enabledCards.length) {
+            updateCreateProgress({ state: "error", percent: 100, text: "请先添加并启用至少一张参考图片。" });
+            return;
+        }
+        const target = findPresetImageNode();
         if (!target) {
-            report("请先将「MOSS 参考图」连接到「MOSS 角色预设生图」节点后再创建角色。");
+            updateCreateProgress({
+                state: "error",
+                percent: 100,
+                text: "未找到「MOSS 角色预设生图」节点，请先连接或添加生图节点后再创建角色。",
+            });
             return;
         }
         sync();
-        target.__mossOpenCreate();
+        try {
+            target.__mossOpenCreate(updateCreateProgress);
+        } catch (err) {
+            updateCreateProgress({ state: "error", percent: 100, text: "打开创建角色失败：" + (err?.message || String(err)) });
+        }
     };
-    root.append(toolbar, studio, createChar);
+    root.append(toolbar, studio, createChar, createProgressBox);
 
     const drop = createNode("div", "mcr-drop");
     drop.textContent = "拖拽图片到这里，可一次添加多张";

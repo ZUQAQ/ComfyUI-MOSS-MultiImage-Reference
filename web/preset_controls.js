@@ -684,8 +684,16 @@ export function presetToolbar(node, { button, el, label }) {
     } catch { /* ignore */ }
   }
 
+  let activeCreateReporter = null;
+  let waitingCreateFinish = false;
+  function reportCreateProgress(state, percent, text) {
+    if (text) status.textContent = text;
+    try { activeCreateReporter?.({ state, percent, text }); } catch { /* ignore */ }
+  }
+
   // The save action extracts reference features without running generation.
-  function openCreate() {
+  function openCreate(onProgress) {
+    if (typeof onProgress === "function") activeCreateReporter = onProgress;
     const dialog = el("dialog", "mcr-dialog");
     const header = el("header");
     header.append(el("strong", "", "新建角色 / 特征分组"), button("关闭", () => dialog.close()));
@@ -853,7 +861,14 @@ export function presetToolbar(node, { button, el, label }) {
 
   let submitting = false;
   async function queueWarmup(kind, saveCharName = "") {
-    if (!warmup || submitting) return;
+    if (submitting) {
+      reportCreateProgress("running", 25, "已有创建角色任务正在提交，请稍候…");
+      return;
+    }
+    if (!warmup) {
+      reportCreateProgress("error", 100, "创建失败：未找到生图节点的 warmup 控件。");
+      return;
+    }
     const creating = kind === "generate";
     if (!creating) {
       const ok = await modalConfirm(
@@ -864,18 +879,24 @@ export function presetToolbar(node, { button, el, label }) {
       if (!ok) return;
     }
     submitting = true;
+    waitingCreateFinish = creating;
     const selected = picker.value;
     const requestedName = newName.value;
     const saveCharWidget = widget("save_character");
-    status.textContent = "正在检查参考图和选区大小…";
+    reportCreateProgress("running", 12, "正在检查参考图和选区大小…");
     try {
       if (!await checkBudget() || selected !== picker.value || requestedName !== newName.value) {
-        status.textContent = "已取消保存。";
+        waitingCreateFinish = false;
+        reportCreateProgress("error", 100, "已取消保存。");
         return;
       }
-      status.textContent = saveCharName
-        ? `正在提取角色「${saveCharName}」特征并写入特征库…`
-        : "正在提交保存任务…";
+      reportCreateProgress(
+        "running",
+        28,
+        saveCharName
+          ? `正在提交角色「${saveCharName}」提取任务…`
+          : "正在提交保存任务…"
+      );
       if (saveCharWidget) {
         saveCharWidget.value = saveCharName || "";
         saveCharWidget.callback?.(saveCharWidget.value);
@@ -883,9 +904,18 @@ export function presetToolbar(node, { button, el, label }) {
       warmup.value = true;
       const queued = await app.queuePrompt(0, 1, {queueNodeIds: [String(node.id)]});
       if (queued === false) throw new Error("请检查工作流连线和必填参数。");
-      if (status.textContent.startsWith("正在")) status.textContent = "已提交，请等待角色保存完成。";
+      if (waitingCreateFinish) {
+        reportCreateProgress(
+          "running",
+          42,
+          saveCharName
+            ? `正在提取角色「${saveCharName}」特征并写入特征库，请稍候…`
+            : "已提交，请等待角色保存完成…"
+        );
+      }
     } catch (error) {
-      status.textContent = "排队失败：" + error.message;
+      waitingCreateFinish = false;
+      reportCreateProgress("error", 100, "创建失败：" + (error?.message || String(error)));
     } finally {
       warmup.value = false;
       if (saveCharWidget) {
@@ -946,12 +976,16 @@ export function presetToolbar(node, { button, el, label }) {
     const savedChar = output?.moss_saved_character?.[0];
     const savedCfg = output?.moss_saved_config?.[0];
     if (savedChar) {
+      waitingCreateFinish = false;
       const featCount = output?.moss_saved_features?.[0];
-      status.textContent = `✓ 已创建角色「${savedChar}」并写入特征库（分组：${savedChar}${featCount ? ` · ${featCount} 项特征` : ""}）`;
+      const msg = `✓ 已创建角色「${savedChar}」并同步到特征库（分组：${savedChar}${featCount ? ` · ${featCount} 项特征` : ""}）`;
+      reportCreateProgress("done", 100, msg);
       refreshPresetManagers(savedCfg || "");
     }
     const target = output?.moss_saved?.[0];
     if (target) {
+      waitingCreateFinish = false;
+      reportCreateProgress("done", 100, `✓ 已保存预设 ${target}`);
       if (picker.value === NEW && newName.value.trim() + ".safetensors" === target) {
         picker.value = target;
         picker.callback?.(target);
@@ -970,13 +1004,29 @@ export function presetToolbar(node, { button, el, label }) {
     return result;
   };
   const errorHandler = event => {
-    if (String(event.detail?.node_id) === String(node.id))
-      status.textContent = "处理失败：" + event.detail.exception_message;
+    const detail = event?.detail || {};
+    if (String(detail.node_id) === String(node.id) || waitingCreateFinish) {
+      const msg = "处理失败：" + (detail.exception_message || "执行发生错误");
+      waitingCreateFinish = false;
+      reportCreateProgress("error", 100, msg);
+    }
+  };
+  const progressHandler = event => {
+    if (!waitingCreateFinish) return;
+    const detail = event?.detail || {};
+    const max = Number(detail.max) || 0;
+    const val = Number(detail.value) || 0;
+    if (max > 0) {
+      const pct = Math.max(42, Math.min(95, 42 + Math.round((val / max) * 53)));
+      reportCreateProgress("running", pct, `正在提取角色特征并写入特征库（${val}/${max}）…`);
+    }
   };
   api.addEventListener("execution_error", errorHandler);
+  api.addEventListener("progress", progressHandler);
   const removed = node.onRemoved;
   node.onRemoved = function (...args) {
     api.removeEventListener("execution_error", errorHandler);
+    api.removeEventListener("progress", progressHandler);
     return removed?.apply(this, args);
   };
 
@@ -1195,7 +1245,13 @@ export function presetToolbar(node, { button, el, label }) {
     setWidget("height", h);
   }), warm, describe, status, settings);
   node.__mossToolbarSync = sync;
-  node.__mossOpenCreate = () => { if (!submitting) openCreate(); };
+  node.__mossOpenCreate = (onProgress) => {
+    if (submitting) {
+      if (typeof onProgress === "function") onProgress({ state: "running", percent: 30, text: "已有创建角色任务正在运行，请稍候…" });
+      return;
+    }
+    openCreate(onProgress);
+  };
   loadDevice();
   sync();
   return { element: area, sync };
