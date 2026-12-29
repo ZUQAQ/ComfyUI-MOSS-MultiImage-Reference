@@ -700,7 +700,7 @@ export function presetToolbar(node, { button, el, label }) {
     const body = el("div", "mcr-create-body");
     const name = el("input", "mcr-toolbar-text");
     name.type = "text";
-    name.placeholder = "角色名（同时作为特征库分组名），例如 柏妮思";
+    name.placeholder = "角色名（同时作为特征库分组名）";
     name.value = picker.value === NEW ? (newName.value || "").trim() : "";
     const adapterPick = el("select", "mcr-toolbar-select");
     fill(adapterPick, adapter.options?.values, adapter.value);
