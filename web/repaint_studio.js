@@ -363,58 +363,7 @@ function mountRepaintStudio(node, host) {
     layersBox.setAttribute("role", "group");
     layersBox.setAttribute("aria-label", "重绘特征图层");
 
-    // Direct Semantic Repaint box — supports (特征名) syntax without requiring painted mask
-    const semanticBox = dom("div", "mrs-semantic");
-    semanticBox.append(dom("div", "mrs-side-title", "语义重绘（无需选区，用 (特征名) 引入特征）"));
-    const semanticInput = document.createElement("textarea");
-    semanticInput.className = "mrs-semantic-input";
-    semanticInput.rows = 3;
-    semanticInput.placeholder = "直接输入重绘指令，例如：让(可莉)穿上红色夹克站在夕阳海边（点击下方芯片插入特征）";
-    semanticInput.setAttribute("aria-label", "语义重绘提示词");
-    semanticInput.value = semanticPromptWidget?.value || "";
-    semanticInput.addEventListener("input", () => {
-        if (semanticPromptWidget) {
-            semanticPromptWidget.value = semanticInput.value;
-            semanticPromptWidget.callback?.(semanticPromptWidget.value);
-        }
-    });
-    semanticInput.addEventListener("keydown", ev => ev.stopPropagation());
-    const semanticChips = dom("div", "mrs-feat-chips");
-    semanticChips.setAttribute("aria-label", "点击插入特征到语义提示词");
-    function insertFeatureToken(featName) {
-        const token = `(${featName})`;
-        const start = semanticInput.selectionStart ?? semanticInput.value.length;
-        const end = semanticInput.selectionEnd ?? start;
-        const cur = semanticInput.value;
-        semanticInput.value = cur.slice(0, start) + token + cur.slice(end);
-        const nextPos = start + token.length;
-        semanticInput.focus();
-        semanticInput.setSelectionRange?.(nextPos, nextPos);
-        semanticInput.dispatchEvent(new Event("input"));
-    }
-    const semanticRow = dom("div", "mrs-btnrow");
-    const autoScopeBtn = dom("button", "mrs-btn mrs-auto-scope", "按语义自动选区");
-    autoScopeBtn.type = "button";
-    autoScopeBtn.title = "可选：若只想局部重绘，可自动识别底图部位并画到图层上";
-    const semanticModeSelect = dom("select");
-    semanticModeSelect.className = "mrs-semantic-mode";
-    semanticModeSelect.setAttribute("aria-label", "语义权重策略");
-    for (const optVal of ["自动语义调权", "仅按图层权重"]) {
-        const o = document.createElement("option");
-        o.value = optVal; o.textContent = optVal;
-        semanticModeSelect.append(o);
-    }
-    semanticModeSelect.value = semanticModeWidget?.value || "自动语义调权";
-    semanticModeSelect.addEventListener("change", () => {
-        if (semanticModeWidget) {
-            semanticModeWidget.value = semanticModeSelect.value;
-            semanticModeWidget.callback?.(semanticModeWidget.value);
-        }
-    });
-    semanticRow.append(autoScopeBtn, semanticModeSelect);
-    semanticBox.append(semanticInput, semanticChips, semanticRow);
-
-    side.append(semanticBox, layersBox, dom("div", "mrs-note", "直接填语义即可整图重绘，用 (特征名) 引入预设特征；如需限定局部范围再在画布涂抹选区。"), advanced);
+    side.append(layersBox, dom("div", "mrs-note", "在画布上涂抹局部重绘区域，右侧勾选参与的特征并调整强度与噪声；蒙版外自动保留底图。如需自然语言/整图语义改图，请切换到「指令改图」模块。"), advanced);
     body.append(toolRail, left, side);
 
     const status = dom("div", "mrs-status", "请选择底图，并涂抹要重绘的区域。");
@@ -612,14 +561,6 @@ function mountRepaintStudio(node, host) {
 
     function renderSide() {
         layersBox.innerHTML = "";
-        semanticChips.replaceChildren();
-        for (const name of state.features) {
-            const chip = dom("button", "mrs-btn mrs-feat-chip", `+(${name})`);
-            chip.type = "button";
-            chip.title = `点击在语义提示词中插入 (${name})`;
-            chip.addEventListener("click", () => insertFeatureToken(name));
-            semanticChips.append(chip);
-        }
         if (!state.features.length) {
             const e = dom("div", "mrs-note", "没有可用特征：请先选择已保存的角色预设。");
             layersBox.append(e);
@@ -1122,48 +1063,6 @@ function mountRepaintStudio(node, host) {
         }
         saveLayers(); redraw();
     });
-    autoScopeBtn.addEventListener("click", async () => {
-        const promptText = semanticInput.value.trim();
-        if (!state.baseKey) { setStatus("请先选择底图，再按语义自动选区。", "error"); return; }
-        if (!promptText) { setStatus("请先输入语义重绘提示词（例如：把服装换成红色夹克）。", "error"); return; }
-        autoScopeBtn.disabled = true;
-        setStatus("正在按语义提示词自动识别底图区域…");
-        try {
-            const resp = await api.fetchApi("/moss_character/scope_layers", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ file: state.baseKey, prompt: promptText, allowed: state.features }),
-            });
-            const data = await resp.json().catch(() => ({}));
-            if (!resp.ok) throw new Error(data?.error || `自动选区失败（HTTP ${resp.status}）`);
-            const generated = data?.layers || {};
-            const applied = [];
-            for (const [name, png] of Object.entries(generated)) {
-                if (!png || !state.features.includes(name)) continue;
-                const layer = ensureLayer(name);
-                pushUndo(layer);
-                const img = await loadDataImage("data:image/png;base64," + png);
-                layer.ctx.clearRect(0, 0, layer.canvas.width, layer.canvas.height);
-                layer.ctx.drawImage(img, 0, 0, layer.canvas.width, layer.canvas.height);
-                layer.enabled = true;
-                applied.push(name);
-            }
-            if (applied.length) {
-                state.active = applied[0];
-                saveLayers();
-                renderSide();
-                redraw();
-                setStatus(`已按语义自动选区：${applied.join("、")}（可用画笔/橡皮继续微调）`, "ok");
-            } else {
-                const errs = Object.values(data?.errors || {}).join("；");
-                setStatus(errs || "未能从底图自动定位对应区域，请手绘涂选。", "error");
-            }
-        } catch (err) {
-            setStatus(err?.message || "自动选区失败", "error");
-        } finally {
-            autoScopeBtn.disabled = false;
-        }
-    });
     pickBtn.addEventListener("click", () => openImageLibrary("output", async (key) => {
         await loadBaseKey(key);
     }));
@@ -1234,8 +1133,10 @@ function mountRepaintStudio(node, host) {
         baseName.title = "";
         state.baseKey = "";
         redraw();
-        if (semanticPromptWidget) semanticInput.value = semanticPromptWidget.value || "";
-        if (semanticModeWidget) semanticModeSelect.value = semanticModeWidget.value || "自动语义调权";
+        if (semanticPromptWidget && semanticPromptWidget.value) {
+            semanticPromptWidget.value = "";
+            semanticPromptWidget.callback?.("");
+        }
         const savedPreset = presetWidget?.value || "";
         try {
             await refreshPresets({ selectFirst: true });
