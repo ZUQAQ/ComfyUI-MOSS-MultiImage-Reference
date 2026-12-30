@@ -33,7 +33,7 @@ from .model_bridge import (
     file_revision,
 )
 from .nodes import _choices, _directories
-from .preset_manager import MossPresetConfigType, PresetBundle
+from .preset_manager import MossPresetConfigType, PresetBundle, is_preset_bundle
 from .scope_image_library import resolve_scope_image
 
 log = logging.getLogger("moss_character_preset")
@@ -116,7 +116,7 @@ class MossInstructionEdit(io.ComfyNode):
         **_,
     ):
         try:
-            preset_rev = (preset_config.name, preset_config.revisions) if isinstance(preset_config, PresetBundle) else None
+            preset_rev = (preset_config.name, preset_config.revisions) if is_preset_bundle(preset_config) else None
             base_rev = file_revision(resolve_scope_image(base_file)) if base_file else None
             return instruction, planner_mode, base_file, base_rev, history_json, api_base_url, api_model, preset_rev, session_id
         except Exception:
@@ -160,7 +160,7 @@ class MossInstructionEdit(io.ComfyNode):
             remember_external_vlm_endpoint(api_base_url, api_model, sid)
 
         base_tensor, pil_image, base_label = load_base_image(base_image=image, base_file=base_file)
-        available = list(preset_config.feature_names()) if isinstance(preset_config, PresetBundle) else []
+        available = list(preset_config.feature_names()) if is_preset_bundle(preset_config) else []
         low_ram = memory_mode in (MEMORY_LOW_RAM, MEMORY_BOTH, MEMORY_8G_LAYER)
         history, context_source = load_session_context(
             sid,

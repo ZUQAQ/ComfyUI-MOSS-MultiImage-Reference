@@ -9,7 +9,7 @@ from ._snapref.core import runtime as RT
 from .feature_annotations import Control
 from .feature_scope import MossScope, apply_scope, compatible_scope, select_subject_scope
 from .generation_control import MossGenerationControlType
-from .preset_manager import MossPresetConfigType, PresetBundle
+from .preset_manager import MossPresetConfigType, PresetBundle, is_preset_bundle
 from .character_store import create_character, save_feature_preset, save_preset_config, validate_name
 from .scope_policy import KEEP_UNPAINTED, LOCAL_MODE, ONLY_DRAWN, TEXT_MODE, select_scoped_controls
 from .regional_isolation import ISOLATION_AUTO, RegionalSelfAttnIsolation
@@ -122,7 +122,7 @@ class MossCharacterPresetImage(io.ComfyNode):
             adapter_path = _existing(adapter_dir, adapter)
             adapter_rev = (str(adapter_path), file_revision(adapter_path) if adapter_path.is_file() else None)
             payload = reference if isinstance(reference, dict) else {}
-            if isinstance(preset_config, PresetBundle):
+            if is_preset_bundle(preset_config):
                 return (preset_config.name, preset_config.revisions, adapter_rev), tuple(payload.get("revisions") or ())
             paths = [preset_path(preset_dir, preset, new_name), adapter_path]
             revisions = tuple((str(path), file_revision(path) if path.is_file() else None) for path in paths)
@@ -144,7 +144,7 @@ class MossCharacterPresetImage(io.ComfyNode):
         from comfy_extras.nodes_slg import SkipLayerGuidanceDiTSimple
         from nodes import CLIPTextEncode, VAEDecode, common_ksampler
 
-        using_config = isinstance(preset_config, PresetBundle) and not warmup
+        using_config = is_preset_bundle(preset_config) and not warmup
         if not using_config:
             require_saved_preset(new_preset=preset == NEW_PRESET and not (warmup and save_character.strip()), saving=warmup)
         if not warmup:

@@ -47,7 +47,7 @@ from .model_bridge import (
 from .nodes import _choices, _directories, _existing
 from .pose_protection import align_protection, protect_controls, retain_protected_pixels
 from .preset_io import load_preset
-from .preset_manager import MossPresetConfigType, PresetBundle
+from .preset_manager import MossPresetConfigType, PresetBundle, is_preset_bundle
 from .preset_summary import summarize_preset
 from .project_mode import EXPERIMENTAL_MODE
 from .scope_draft import apply_layer_noise, draft_latent
@@ -520,7 +520,7 @@ class MossRepaintStudio(io.ComfyNode):
             preset_dir, adapter_dir = _directories()
             adapter_path = _existing(adapter_dir, adapter)
             adapter_rev = (str(adapter_path), file_revision(adapter_path) if adapter_path.is_file() else None)
-            if isinstance(preset_config, PresetBundle):
+            if is_preset_bundle(preset_config):
                 preset_rev = (preset_config.name, preset_config.revisions)
             else:
                 p = _existing(preset_dir, preset)
@@ -538,7 +538,7 @@ class MossRepaintStudio(io.ComfyNode):
                 memory_mode=MEMORY_AUTO, filename_prefix="MOSS-Unified/repaint", lora=None,
                 semantic_prompt="", semantic_weight_mode=SEMANTIC_REPAINT_AUTO,
                 preset_config=None, spatial_layout=True) -> io.NodeOutput:
-        using_config = isinstance(preset_config, PresetBundle)
+        using_config = is_preset_bundle(preset_config)
         if not using_config and (not preset or preset == NEW_PRESET):
             raise ValueError("请先连接「MOSS 预设管理」或选择已保存的角色预设。")
         if not base_file:

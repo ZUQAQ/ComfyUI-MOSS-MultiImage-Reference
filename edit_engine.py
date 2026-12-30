@@ -50,7 +50,7 @@ from .model_bridge import (
 from .nodes import _choices, _directories, _existing
 from .pose_protection import align_protection, protect_controls, retain_protected_pixels
 from .preset_io import load_preset
-from .preset_manager import PresetBundle
+from .preset_manager import PresetBundle, is_preset_bundle
 from .regional_isolation import ISOLATION_AUTO, RegionalSelfAttnIsolation
 from .scope_draft import apply_layer_noise, draft_latent
 from .scope_image_library import resolve_scope_image
@@ -150,7 +150,7 @@ def _load_preset_for_edit(
     """Load either a v2 PresetBundle or legacy .safetensors preset with revision & prompts."""
     preset_dir, _ = _directories()
     _dm, loaded_adapter, identity = model_identity(sample_model, adapter_path)
-    if isinstance(preset_config, PresetBundle):
+    if is_preset_bundle(preset_config):
         stored, cfg_rev, prompts_map, defaults = preset_config.assemble(lazy=True, expected_identity=identity)
         revision = (preset_config.name, loaded_adapter.token, cfg_rev)
         return stored, revision, prompts_map, defaults, loaded_adapter
@@ -221,7 +221,7 @@ def run_unified_edit(
     union_mask = torch.stack(all_masks, dim=0).amax(dim=0) if all_masks else None
 
     # Optional MOSS SnapRef KV reference loading (only when backend supports KV & preset provided).
-    has_preset = isinstance(preset_config, PresetBundle) or (bool(preset) and preset != NEW_PRESET)
+    has_preset = is_preset_bundle(preset_config) or (bool(preset) and preset != NEW_PRESET)
     stored = None
     revision = None
     prompts_map: dict[str, str] = {}

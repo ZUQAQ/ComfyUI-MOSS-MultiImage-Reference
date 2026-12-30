@@ -59,6 +59,14 @@ class PresetBundle:
         )
 
 
+def is_preset_bundle(obj: Any) -> bool:
+    """Return True for PresetBundle instances even across hot-reload class regeneration."""
+    return obj is not None and (
+        isinstance(obj, PresetBundle)
+        or (type(obj).__name__ == "PresetBundle" and callable(getattr(obj, "assemble", None)))
+    )
+
+
 def _config_revisions(preset_dir: Path, config_name: str, items: list[dict[str, Any]]) -> tuple[Any, ...]:
     cfg_path = preset_config_path(preset_dir, config_name)
     revs: list[Any] = [(str(cfg_path.resolve()), file_revision(cfg_path))]
