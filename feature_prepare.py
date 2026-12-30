@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Sequence
 
 import numpy as np
 import torch
@@ -160,6 +160,63 @@ def prepare_sources(sources: tuple[Source, ...]) -> tuple[PreparedImage, ...]:
         )
 
     return tuple(PreparedImage(pixels, tuple(selections)) for pixels, selections in groups.values())
+
+
+def prepare_sources_with_budget(
+    sources: Sequence[Source],
+    max_tokens: int,
+) -> tuple[PreparedImage, ...]:
+    """Prepare sources while keeping contiguous 2D RoPE grids within ``max_tokens``.
+
+    Instead of punching holes in flattened 1D token indices (which breaks 2D RoPE
+    spatial coherence), scales down the source images/masks proportionally when
+    total tokens exceed ``max_tokens`` so every view remains a clean, contiguous 2D grid.
+    """
+    src_tuple = tuple(sources)
+    prepared = prepare_sources(src_tuple)
+    if max_tokens <= 0:
+        return prepared
+
+    def _count(items: tuple[PreparedImage, ...]) -> int:
+        return sum(int(torch.cat([idx for _, _, idx in p.selections]).unique().numel()) for p in items)
+
+    total = _count(prepared)
+    if total <= max_tokens:
+        return prepared
+
+    import math
+    import torch.nn.functional as F
+
+    cur_sources = src_tuple
+    for _attempt in range(3):
+        scale = math.sqrt((max_tokens * 0.92) / float(max(1, total)))
+        scale = max(0.25, min(0.95, scale))
+        scaled_list: list[Source] = []
+        for s in cur_sources:
+            _, h, w, _ = s.image.shape
+            nh = max(32, int(round(h * scale)))
+            nw = max(32, int(round(w * scale)))
+            img_s = F.interpolate(
+                s.image.permute(0, 3, 1, 2), size=(nh, nw), mode="bilinear", align_corners=False
+            ).permute(0, 2, 3, 1).clamp(0.0, 1.0).contiguous()
+            msk_s = None
+            if s.mask is not None:
+                msk_s = F.interpolate(
+                    s.mask.unsqueeze(0).unsqueeze(0).float(), size=(nh, nw), mode="nearest"
+                )[0, 0].contiguous()
+            scaled_list.append(Source(img_s, msk_s, s.name, s.weight, s.crop))
+        try:
+            cand = prepare_sources(tuple(scaled_list))
+        except ValueError:
+            break
+        prepared = cand
+        cur_sources = tuple(scaled_list)
+        total = _count(prepared)
+        if total <= max_tokens:
+            return prepared
+
+    # Final safety guard if tiny crops still slightly exceed cap
+    return auto_allocate_token_budget(prepared, max_tokens)
 
 
 def auto_allocate_token_budget(

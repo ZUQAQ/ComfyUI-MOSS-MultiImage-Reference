@@ -184,7 +184,7 @@ class MossCharacterPresetImage(io.ComfyNode):
             import comfy.utils
             import folder_paths
             from comfy_execution.graph import ExecutionBlocker
-            from .feature_prepare import auto_allocate_token_budget, prepare_sources
+            from .feature_prepare import prepare_sources_with_budget
             from .model_bridge import bake_prepared
             from .preset_io import CharacterPreset
 
@@ -220,11 +220,10 @@ class MossCharacterPresetImage(io.ComfyNode):
             total_saved_bytes = 0
             total_orig_bytes = 0
             for feat_name, raw_feat_sources in sources_by_feat.items():
-                prepared_feat = prepare_sources(raw_feat_sources)
-                # Keep per-feature CPU RAM allocation well under ~1.5 GB so 16GB RAM hosts never OOM
-                # even when MOSS + Qwen3.5 are resident in system RAM.
+                # Keep per-feature CPU RAM allocation well under ~1.5 GB while preserving
+                # contiguous 2D RoPE spatial grids (uniform downscale, never hole-punching tokens).
                 per_feat_cap = 2560 if any_mv else min(3072, max(token_per_image * 3, 2048))
-                prepared_feat = auto_allocate_token_budget(prepared_feat, per_feat_cap)
+                prepared_feat = prepare_sources_with_budget(raw_feat_sources, per_feat_cap)
                 actual_tokens = sum(
                     int(torch.cat([idx for _, _, idx in p.selections]).unique().numel())
                     for p in prepared_feat
@@ -240,9 +239,6 @@ class MossCharacterPresetImage(io.ComfyNode):
                 remapped = tuple(_replace(s, name=stored_feat_name) for s in baked_feat.sources)
                 single = CharacterPreset(baked_feat.kv, remapped, identity, token_counts=baked_feat.token_counts)
                 del baked_feat, prepared_feat
-                if high_mv and single.kv.shape[3] >= 64:
-                    from .kv_distill import merge_redundant_tokens
-                    single = merge_redundant_tokens(single, threshold=0.97)
                 info = save_feature_preset(
                     preset_dir,
                     char_name,

@@ -245,26 +245,26 @@ def augment_feature_sources(
     if len(items) == 1:
         base = items[0]
         out: list[Source] = [base]
-        # 1. High-res focal close-up for crisp facial/ornament tokens
+        # 1. High-res focal close-up for crisp facial/ornament tokens (keep original image dominant)
         closeup = synthesize_focal_closeup(base.image, base.mask, feat_name)
         if closeup is not None and bool((closeup[1] > 0.08).any()):
-            out.append(Source(closeup[0], closeup[1], feat_name, round(base.weight * 0.75, 4), base.crop))
+            out.append(Source(closeup[0], closeup[1], feat_name, round(base.weight * 0.35, 4), base.crop))
 
-        # 2. 3D Orbit left/right quarter views (+-18 deg yaw, +6 deg pitch)
-        for yaw in (-18.0, 18.0):
-            w_img, w_msk = warp_3d_orbit_view(base.image, base.mask, yaw_deg=yaw, pitch_deg=6.0, zoom=5.2)
+        # 2. Gentle 3D Orbit left/right quarter views (+-10 deg yaw, +4 deg pitch) so flat 2D art never stretches
+        for yaw in (-10.0, 10.0):
+            w_img, w_msk = warp_3d_orbit_view(base.image, base.mask, yaw_deg=yaw, pitch_deg=4.0, zoom=5.1)
             if bool((w_msk > 0.08).any()):
-                out.append(Source(w_img, w_msk, feat_name, round(base.weight * 0.55, 4), base.crop))
+                out.append(Source(w_img, w_msk, feat_name, round(base.weight * 0.22, 4), base.crop))
 
         if mode == MV_HIGH:
-            # 3. Elevated 3D camera view (+15 deg pitch) + conservative chirality mirror
-            e_img, e_msk = warp_3d_orbit_view(base.image, base.mask, yaw_deg=0.0, pitch_deg=15.0, zoom=5.4)
+            # 3. Gentle elevated 3D camera view (+8 deg pitch) + conservative chirality mirror
+            e_img, e_msk = warp_3d_orbit_view(base.image, base.mask, yaw_deg=0.0, pitch_deg=8.0, zoom=5.2)
             if bool((e_msk > 0.08).any()):
-                out.append(Source(e_img, e_msk, feat_name, round(base.weight * 0.45, 4), base.crop))
+                out.append(Source(e_img, e_msk, feat_name, round(base.weight * 0.18, 4), base.crop))
             clean_img, eff_msk = _clean_matte(base.image, base.mask)
             mir_img = torch.flip(clean_img, dims=[2]).contiguous()
             mir_msk = torch.flip(eff_msk, dims=[1]).contiguous()
-            out.append(Source(mir_img, mir_msk, feat_name, round(base.weight * 0.38, 4), base.crop))
+            out.append(Source(mir_img, mir_msk, feat_name, round(base.weight * 0.20, 4), base.crop))
         return out
 
     # Multi-Image Group (2..N images): balance redundant viewpoints + complete missing views!
