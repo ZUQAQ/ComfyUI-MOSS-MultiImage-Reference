@@ -1112,13 +1112,26 @@ def assemble_preset_config(
     lazy: bool = True,
     expected_identity: dict[str, str] | None = None,
     active_aliases: set[str] | None = None,
+    config_override: dict[str, Any] | None = None,
 ) -> tuple[CharacterPreset, tuple[Any, ...], dict[str, str], dict[str, float]]:
     """Assemble a JSON preset config into a runtime CharacterPreset backed by CompositeDiskKV.
 
     Returns ``(preset, revision_key, prompts_map, default_strengths)``.
     """
     root = Path(preset_dir)
-    config = load_preset_config(root, config_name)
+    if config_override is not None:
+        config = normalize_preset_config(config_name, config_override)
+        cfg_path = preset_config_path(root, config_name) if config_name else None
+        revisions: list[Any] = [
+            "inline_draft",
+            config_name,
+            tuple((i["character"], i["feature"], i["alias"], i["enabled"], i["weight"], i["prompt"]) for i in config["items"]),
+        ]
+        if cfg_path is not None and cfg_path.is_file():
+            revisions.append((str(cfg_path.resolve()), file_revision(cfg_path)))
+    else:
+        config = load_preset_config(root, config_name)
+        revisions = [str(preset_config_path(root, config_name)), file_revision(preset_config_path(root, config_name))]
     items = config["items"]
     if not items:
         raise ValueError(f"预设配置「{config_name}」没有组合任何特征。")
@@ -1127,7 +1140,6 @@ def assemble_preset_config(
     all_sources: list[FeatureSource] = []
     prompts: dict[str, str] = {}
     default_strengths: dict[str, float] = {}
-    revisions: list[Any] = [str(preset_config_path(root, config_name)), file_revision(preset_config_path(root, config_name))]
     counts_parts: list[torch.Tensor | None] = []
     ref_compat: dict[str, str] | None = None
     offset = 0

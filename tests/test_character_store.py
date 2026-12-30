@@ -180,6 +180,23 @@ class CharacterStoreTests(unittest.TestCase):
                 fp3 = pm.MossPresetManager.fingerprint_inputs(preset_config="默认配置")
                 self.assertNotEqual(fp2, fp3)
 
+                # Unsaved config_json draft adding a second feature must be executed directly!
+                store.save_feature_preset(root, "诺姆", "高精度", _feature_preset("高精度", 5))
+                import json as _json
+                draft = _json.dumps({
+                    "name": "默认配置",
+                    "characters": ["诺姆"],
+                    "items": [
+                        {"character": "诺姆", "feature": "角色", "alias": "角色", "enabled": True, "weight": 1.0},
+                        {"character": "诺姆", "feature": "高精度", "alias": "高精度", "enabled": True, "weight": 1.0},
+                    ],
+                })
+                out_draft = pm.MossPresetManager.execute(preset_config="默认配置", config_json=draft)
+                bundle_draft = out_draft.result[0]
+                self.assertEqual(bundle_draft.feature_names(), ("角色", "高精度"))
+                assembled, _, _, _ = bundle_draft.assemble(lazy=True)
+                self.assertEqual(assembled.kv.shape[3], 11)
+
     def test_rename_feature_file_updates_backup_prompts_and_configs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
