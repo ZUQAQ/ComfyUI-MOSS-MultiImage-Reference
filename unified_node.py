@@ -177,7 +177,11 @@ class MossCharacterPresetImage(io.ComfyNode):
         config_default_strengths: dict[str, float] = {}
         if warmup and save_character.strip():
             # Save each extracted feature as its own .safetensors file inside characters/<save_character>/features/.
+            # Bake ONE feature at a time so multi-view / high-precision augmentation never allocates a 10+ GB monolith!
             from dataclasses import replace as _replace
+            import gc
+            import comfy.model_management as mm
+            import comfy.utils
             import folder_paths
             from comfy_execution.graph import ExecutionBlocker
             from .feature_prepare import prepare_sources
@@ -186,21 +190,15 @@ class MossCharacterPresetImage(io.ComfyNode):
 
             char_name = validate_name(save_character.strip(), "角色名称")
             create_character(preset_dir, char_name)
-            prepared = prepare_sources(sources)
-            budget = token_per_image * len(prepared)
-            baked = bake_prepared(
-                sample_model, vae, prepared, budget, (dm, loaded_adapter, identity),
-                low_vram_model=ultra_low_vram,
-            )
             descriptions: dict[str, str] = {}
             try:
                 descriptions = describe_sources(sources, folder_paths.models_dir, adapter_dir.parent, categories=categories)
             except (RuntimeError, OSError) as exc:
                 logging.warning("MOSS saved character %s features without auto descriptions: %s", char_name, exc)
 
-            grouped = {}
-            for src in baked.sources:
-                grouped.setdefault(src.name, []).append(src)
+            sources_by_feat: dict[str, list[Any]] = {}
+            for src in sources:
+                sources_by_feat.setdefault(src.name, []).append(src)
             all_card_previews: list[str] = []
             for card in (cards or {}).values():
                 if isinstance(card, dict) and card.get("enabled", True) and card.get("file"):
@@ -209,17 +207,21 @@ class MossCharacterPresetImage(io.ComfyNode):
                         all_card_previews.append(ref)
             saved_items = []
             high_mv = any(isinstance(c, dict) and c.get("multiview_mode") == "high" for c in (cards or {}).values())
-            for feat_name, feat_sources in grouped.items():
-                keep = torch.cat([s.indices for s in feat_sources]).unique(sorted=True)
-                sliced_kv = baked.kv.index_select(3, keep).contiguous()
+            pbar = comfy.utils.ProgressBar(max(1, len(sources_by_feat)))
+            for feat_name, raw_feat_sources in sources_by_feat.items():
+                prepared_feat = prepare_sources(raw_feat_sources)
+                # Cap per-feature token budget to prevent CPU RAM exhaustion under 3D multiview high mode.
+                per_feat_cap = max(token_per_image * 4, 4096)
+                budget = min(token_per_image * len(prepared_feat), per_feat_cap)
+                baked_feat = bake_prepared(
+                    sample_model, vae, prepared_feat, budget, (dm, loaded_adapter, identity),
+                    low_vram_model=ultra_low_vram,
+                )
                 group_name = char_name
                 raw_stored = feat_name if feat_name.startswith(group_name) else f"{group_name}{feat_name}"
                 stored_feat_name = validate_name(raw_stored, "特征名称")
-                remapped = tuple(
-                    _replace(s, name=stored_feat_name, indices=torch.searchsorted(keep, s.indices))
-                    for s in feat_sources
-                )
-                single = CharacterPreset(sliced_kv, remapped, identity)
+                remapped = tuple(_replace(s, name=stored_feat_name) for s in baked_feat.sources)
+                single = CharacterPreset(baked_feat.kv, remapped, identity, token_counts=baked_feat.token_counts)
                 if high_mv and single.kv.shape[3] >= 64:
                     from .kv_distill import merge_redundant_tokens
                     single = merge_redundant_tokens(single, threshold=0.97)
@@ -236,6 +238,10 @@ class MossCharacterPresetImage(io.ComfyNode):
                     "character": char_name, "feature": stored_feat_name, "alias": stored_feat_name,
                     "enabled": True, "weight": 1.0, "prompt": "",
                 })
+                del single, baked_feat, prepared_feat
+                gc.collect()
+                mm.soft_empty_cache()
+                pbar.update(1)
             cfg_name = validate_name((new_name or "").strip() or char_name, "预设配置名称")
             save_preset_config(preset_dir, cfg_name, {"characters": [char_name], "items": saved_items})
             return io.NodeOutput(
