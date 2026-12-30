@@ -978,7 +978,8 @@ export function presetToolbar(node, { button, el, label }) {
     if (savedChar) {
       waitingCreateFinish = false;
       const featCount = output?.moss_saved_features?.[0];
-      const msg = `✓ 已创建角色「${savedChar}」并同步到特征库（分组：${savedChar}${featCount ? ` · ${featCount} 项特征` : ""}）`;
+      const quantNote = output?.moss_auto_quantized?.[0];
+      const msg = `✓ 已创建角色「${savedChar}」并同步到特征库（分组：${savedChar}${featCount ? ` · ${featCount} 项特征` : ""}${quantNote ? ` · ${quantNote}` : ""}）`;
       reportCreateProgress("done", 100, msg);
       refreshPresetManagers(savedCfg || "");
     }

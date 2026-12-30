@@ -206,8 +206,12 @@ class MossCharacterPresetImage(io.ComfyNode):
                     if ref not in all_card_previews:
                         all_card_previews.append(ref)
             saved_items = []
+            saved_feat_names: list[str] = []
+            already_quantized: set[str] = set()
+            auto_quant_limit = 4 * 1024 ** 3  # 4 GiB
             high_mv = any(isinstance(c, dict) and c.get("multiview_mode") == "high" for c in (cards or {}).values())
             pbar = comfy.utils.ProgressBar(max(1, len(sources_by_feat)))
+            total_saved_bytes = 0
             for feat_name, raw_feat_sources in sources_by_feat.items():
                 prepared_feat = prepare_sources(raw_feat_sources)
                 # Cap per-feature token budget to prevent CPU RAM exhaustion under 3D multiview high mode.
@@ -225,7 +229,7 @@ class MossCharacterPresetImage(io.ComfyNode):
                 if high_mv and single.kv.shape[3] >= 64:
                     from .kv_distill import merge_redundant_tokens
                     single = merge_redundant_tokens(single, threshold=0.97)
-                save_feature_preset(
+                info = save_feature_preset(
                     preset_dir,
                     char_name,
                     stored_feat_name,
@@ -234,6 +238,18 @@ class MossCharacterPresetImage(io.ComfyNode):
                     group=group_name,
                     previews=inherited_previews.get(feat_name) or all_card_previews or None,
                 )
+                feat_bytes = int(info.get("storage_bytes") or 0)
+                if feat_bytes > auto_quant_limit:
+                    from .character_store import distill_stored_feature
+                    from .kv_distill import DISTILL_FP8
+                    q_res = distill_stored_feature(
+                        preset_dir, char_name, stored_feat_name, "distill",
+                        mode=DISTILL_FP8, keep_backup=False,
+                    )
+                    feat_bytes = int(q_res.get("storage_bytes") or feat_bytes)
+                    already_quantized.add(stored_feat_name)
+                total_saved_bytes += feat_bytes
+                saved_feat_names.append(stored_feat_name)
                 saved_items.append({
                     "character": char_name, "feature": stored_feat_name, "alias": stored_feat_name,
                     "enabled": True, "weight": 1.0, "prompt": "",
@@ -242,16 +258,38 @@ class MossCharacterPresetImage(io.ComfyNode):
                 gc.collect()
                 mm.soft_empty_cache()
                 pbar.update(1)
+
+            auto_quant_notice = ""
+            if total_saved_bytes > auto_quant_limit:
+                from .character_store import distill_stored_feature
+                from .kv_distill import DISTILL_FP8
+                after_bytes = 0
+                for sfn in saved_feat_names:
+                    if sfn in already_quantized:
+                        from .character_store import feature_file_path
+                        fp_cur = feature_file_path(preset_dir, char_name, sfn)
+                        after_bytes += fp_cur.stat().st_size if fp_cur.is_file() else 0
+                        continue
+                    q_res = distill_stored_feature(
+                        preset_dir, char_name, sfn, "distill",
+                        mode=DISTILL_FP8, keep_backup=False,
+                    )
+                    after_bytes += int(q_res.get("storage_bytes") or 0)
+                auto_quant_notice = (
+                    f"超 4GB 已自动 FP8 量化：{total_saved_bytes / (1024 ** 3):.2f} GB → "
+                    f"{after_bytes / (1024 ** 3):.2f} GB"
+                )
+
             cfg_name = validate_name((new_name or "").strip() or char_name, "预设配置名称")
             save_preset_config(preset_dir, cfg_name, {"characters": [char_name], "items": saved_items})
-            return io.NodeOutput(
-                ExecutionBlocker(None),
-                ui={
-                    "moss_saved_character": [char_name],
-                    "moss_saved_config": [cfg_name],
-                    "moss_saved_features": [len(saved_items)],
-                },
-            )
+            ui_payload = {
+                "moss_saved_character": [char_name],
+                "moss_saved_config": [cfg_name],
+                "moss_saved_features": [len(saved_items)],
+            }
+            if auto_quant_notice:
+                ui_payload["moss_auto_quantized"] = [auto_quant_notice]
+            return io.NodeOutput(ExecutionBlocker(None), ui=ui_payload)
 
         if using_config:
             stored, cfg_rev, config_prompts, config_default_strengths = preset_config.assemble(
