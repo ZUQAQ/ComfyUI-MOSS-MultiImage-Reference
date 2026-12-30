@@ -209,14 +209,21 @@ class MossCharacterPresetImage(io.ComfyNode):
             saved_feat_names: list[str] = []
             already_quantized: set[str] = set()
             auto_quant_limit = 4 * 1024 ** 3  # 4 GiB
-            high_mv = any(isinstance(c, dict) and c.get("multiview_mode") == "high" for c in (cards or {}).values())
+            mv_modes = {
+                str(c.get("multiview_mode") or "off")
+                for c in (cards or {}).values()
+                if isinstance(c, dict) and c.get("enabled", True)
+            }
+            any_mv = bool(mv_modes & {"standard", "high"})
+            high_mv = "high" in mv_modes
             pbar = comfy.utils.ProgressBar(max(1, len(sources_by_feat)))
             total_saved_bytes = 0
+            total_orig_bytes = 0
             for feat_name, raw_feat_sources in sources_by_feat.items():
                 prepared_feat = prepare_sources(raw_feat_sources)
-                # Auto-allocate token budget proportionally across views so multi-view baking never
-                # fails with a manual token-budget error or exhausts CPU RAM.
-                per_feat_cap = min(6144, max(token_per_image * 4, 4096))
+                # Keep per-feature CPU RAM allocation well under ~1.5 GB so 16GB RAM hosts never OOM
+                # even when MOSS + Qwen3.5 are resident in system RAM.
+                per_feat_cap = 2560 if any_mv else min(3072, max(token_per_image * 3, 2048))
                 prepared_feat = auto_allocate_token_budget(prepared_feat, per_feat_cap)
                 actual_tokens = sum(
                     int(torch.cat([idx for _, _, idx in p.selections]).unique().numel())
@@ -232,6 +239,7 @@ class MossCharacterPresetImage(io.ComfyNode):
                 stored_feat_name = validate_name(raw_stored, "特征名称")
                 remapped = tuple(_replace(s, name=stored_feat_name) for s in baked_feat.sources)
                 single = CharacterPreset(baked_feat.kv, remapped, identity, token_counts=baked_feat.token_counts)
+                del baked_feat, prepared_feat
                 if high_mv and single.kv.shape[3] >= 64:
                     from .kv_distill import merge_redundant_tokens
                     single = merge_redundant_tokens(single, threshold=0.97)
@@ -244,8 +252,14 @@ class MossCharacterPresetImage(io.ComfyNode):
                     group=group_name,
                     previews=inherited_previews.get(feat_name) or all_card_previews or None,
                 )
+                # Free the BF16 KV tensor BEFORE loading/quantizing from disk to keep peak RAM minimal!
+                del single
+                gc.collect()
+                mm.soft_empty_cache()
+
                 feat_bytes = int(info.get("storage_bytes") or 0)
-                if feat_bytes > auto_quant_limit:
+                total_orig_bytes += feat_bytes
+                if any_mv or feat_bytes > auto_quant_limit:
                     from .character_store import distill_stored_feature
                     from .kv_distill import DISTILL_FP8
                     q_res = distill_stored_feature(
@@ -254,25 +268,27 @@ class MossCharacterPresetImage(io.ComfyNode):
                     )
                     feat_bytes = int(q_res.get("storage_bytes") or feat_bytes)
                     already_quantized.add(stored_feat_name)
+                    gc.collect()
                 total_saved_bytes += feat_bytes
                 saved_feat_names.append(stored_feat_name)
                 saved_items.append({
                     "character": char_name, "feature": stored_feat_name, "alias": stored_feat_name,
                     "enabled": True, "weight": 1.0, "prompt": "",
                 })
-                del single, baked_feat, prepared_feat
-                gc.collect()
-                mm.soft_empty_cache()
                 pbar.update(1)
 
             auto_quant_notice = ""
-            if total_saved_bytes > auto_quant_limit:
-                from .character_store import distill_stored_feature
+            if any_mv and already_quantized:
+                auto_quant_notice = (
+                    f"3D多视角已自动 FP8 量化：{total_orig_bytes / (1024 ** 3):.2f} GB → "
+                    f"{total_saved_bytes / (1024 ** 3):.2f} GB"
+                )
+            elif total_saved_bytes > auto_quant_limit:
+                from .character_store import distill_stored_feature, feature_file_path
                 from .kv_distill import DISTILL_FP8
                 after_bytes = 0
                 for sfn in saved_feat_names:
                     if sfn in already_quantized:
-                        from .character_store import feature_file_path
                         fp_cur = feature_file_path(preset_dir, char_name, sfn)
                         after_bytes += fp_cur.stat().st_size if fp_cur.is_file() else 0
                         continue
@@ -281,6 +297,7 @@ class MossCharacterPresetImage(io.ComfyNode):
                         mode=DISTILL_FP8, keep_backup=False,
                     )
                     after_bytes += int(q_res.get("storage_bytes") or 0)
+                    gc.collect()
                 auto_quant_notice = (
                     f"超 4GB 已自动 FP8 量化：{total_saved_bytes / (1024 ** 3):.2f} GB → "
                     f"{after_bytes / (1024 ** 3):.2f} GB"
