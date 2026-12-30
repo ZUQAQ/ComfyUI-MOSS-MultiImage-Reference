@@ -46,7 +46,7 @@ print("Copied plugin to:", r"$TargetPlugin")
     }
 }
 
-$WorkflowSrc = Join-Path $RepoRoot "workflows\moss-unified-v2.json"
+$WorkflowSrc = Join-Path $RepoRoot "workflows\MOSS 统一工作流 v2 · 预设管理与语义重绘.json"
 $WorkflowDir = Split-Path -Parent $WorkflowDst
 if (-not (Test-Path -LiteralPath $WorkflowDir)) {
     New-Item -ItemType Directory -Path $WorkflowDir -Force | Out-Null

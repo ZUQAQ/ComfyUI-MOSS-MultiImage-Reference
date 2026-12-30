@@ -1,6 +1,6 @@
 # 模型下载与目录位置
 
-MOSS 角色预设插件本身只包含节点源码、前端和运行时，不包含数十 GB 的模型权重。下面列出统一工作流 `workflows/moss-unified-v2.json`（及经典版 `workflows/moss-unified.json`）需要或可选使用的模型，全部来自官方 / 原作者 Hugging Face 仓库。
+MOSS 角色预设插件本身只包含节点源码、前端和运行时，不包含数十 GB 的模型权重。下面列出统一工作流 `workflows/MOSS 统一工作流 v2 · 预设管理与语义重绘.json`（及经典版 `workflows/moss-unified.json`）需要或可选使用的模型，全部来自官方 / 原作者 Hugging Face 仓库。
 
 ![模型目录树](assets/models-tree.png)
 

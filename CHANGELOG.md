@@ -34,7 +34,7 @@
 - **RTX 50 系加速优化**：主生图节点新增 `rtx50_accel` 开关，自动在兼容环境启用 SageAttention 2 加速，无依赖时平滑回退原生 PyTorch SDPA。
 
 ### 六、UI 体验、统一工作流 v2 与工程加固
-- **全新统一工作流 `workflows/moss-unified-v2.json`**：12 节点集成「预设管理 + 生图 + 重绘 + 指令改图」，由 `MossModuleControl` 一键切换工作区。
+- **全新统一工作流 `workflows/MOSS 统一工作流 v2 · 预设管理与语义重绘.json`**：12 节点集成「预设管理 + 生图 + 重绘 + 指令改图」，由 `MossModuleControl` 一键切换工作区。
 - **工作台与弹窗体验升级**：角色制作工作台支持单图/组清除遮罩、编辑遮罩时特征图层独立停靠右侧栏并最大化画布；「保存并关闭」拆分为「保存」与「关闭」；生图节点正向提示词支持一键拉出为独立文本节点；全套面板适配 ComfyUI 原生主题并全面替换为 `<dialog>`（彻底解决 ComfyUI Desktop Electron 拦截原生弹窗问题）。
 - **安全与稳定性加固**：SSRF/重定向校验、外部 API Key 仅存进程内存不入工作流/PNG、本地写接口同源 CSRF 校验、ComfyUI 0.50 `NullGraphError` 全量防护、以及开发期三层热重载（`dev_reload.py` 全模块覆盖）。
 
