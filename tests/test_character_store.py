@@ -330,6 +330,18 @@ class CharacterStoreTests(unittest.TestCase):
         self.assertEqual(cards[0]["features"][0]["description"], "red star hairpin")
         self.assertEqual(RC.feature_descriptions(cards), {"发饰": "red star hairpin"})
 
+    def test_auto_allocate_token_budget_proportionally_caps_views(self):
+        FPREP = _import("feature_prepare")
+        dummy = torch.zeros((1, 16, 16, 3), dtype=torch.float32)
+        p1 = FPREP.PreparedImage(dummy, (("服装", 1.0, torch.arange(0, 6000, dtype=torch.long)),))
+        p2 = FPREP.PreparedImage(dummy, (("服装", 1.0, torch.arange(0, 3787, dtype=torch.long)),))
+        allocated = FPREP.auto_allocate_token_budget((p1, p2), 4096)
+        total = sum(int(p.selections[0][2].numel()) for p in allocated)
+        self.assertLessEqual(total, 4096)
+        self.assertGreater(total, 4000)
+        # Larger view keeps proportionally more tokens than smaller view
+        self.assertGreater(int(allocated[0].selections[0][2].numel()), int(allocated[1].selections[0][2].numel()))
+
 
 if __name__ == "__main__":
     unittest.main()

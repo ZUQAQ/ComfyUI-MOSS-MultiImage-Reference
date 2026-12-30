@@ -184,7 +184,7 @@ class MossCharacterPresetImage(io.ComfyNode):
             import comfy.utils
             import folder_paths
             from comfy_execution.graph import ExecutionBlocker
-            from .feature_prepare import prepare_sources
+            from .feature_prepare import auto_allocate_token_budget, prepare_sources
             from .model_bridge import bake_prepared
             from .preset_io import CharacterPreset
 
@@ -214,9 +214,15 @@ class MossCharacterPresetImage(io.ComfyNode):
             total_saved_bytes = 0
             for feat_name, raw_feat_sources in sources_by_feat.items():
                 prepared_feat = prepare_sources(raw_feat_sources)
-                # Cap per-feature token budget to prevent CPU RAM exhaustion under 3D multiview high mode.
-                per_feat_cap = max(token_per_image * 4, 4096)
-                budget = min(token_per_image * len(prepared_feat), per_feat_cap)
+                # Auto-allocate token budget proportionally across views so multi-view baking never
+                # fails with a manual token-budget error or exhausts CPU RAM.
+                per_feat_cap = min(6144, max(token_per_image * 4, 4096))
+                prepared_feat = auto_allocate_token_budget(prepared_feat, per_feat_cap)
+                actual_tokens = sum(
+                    int(torch.cat([idx for _, _, idx in p.selections]).unique().numel())
+                    for p in prepared_feat
+                )
+                budget = max(actual_tokens, min(token_per_image * len(prepared_feat), per_feat_cap))
                 baked_feat = bake_prepared(
                     sample_model, vae, prepared_feat, budget, (dm, loaded_adapter, identity),
                     low_vram_model=ultra_low_vram,

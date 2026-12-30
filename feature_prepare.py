@@ -160,3 +160,50 @@ def prepare_sources(sources: tuple[Source, ...]) -> tuple[PreparedImage, ...]:
         )
 
     return tuple(PreparedImage(pixels, tuple(selections)) for pixels, selections in groups.values())
+
+
+def auto_allocate_token_budget(
+    prepared: tuple[PreparedImage, ...],
+    max_tokens: int,
+) -> tuple[PreparedImage, ...]:
+    """Proportionally allocate ``max_tokens`` across ``prepared`` views when total exceeds budget.
+
+    Each view keeps spatially uniform token coverage (preserving all angles/details) while
+    guaranteeing ``sum(unique_tokens) <= max_tokens``.
+    """
+    if not prepared or max_tokens <= 0:
+        return prepared
+    per_view_unique = [
+        torch.cat([idx for _, _, idx in p.selections]).unique(sorted=True)
+        for p in prepared
+    ]
+    counts = [int(u.numel()) for u in per_view_unique]
+    total = sum(counts)
+    if total <= max_tokens:
+        return prepared
+
+    n = len(counts)
+    floor_each = max(1, min(16, max_tokens // max(1, n)))
+    alloc = [min(c, max(floor_each, int(round(c * (max_tokens / float(total)))))) for c in counts]
+    while sum(alloc) > max_tokens:
+        idx_max = max(range(n), key=lambda i: alloc[i])
+        if alloc[idx_max] <= 1:
+            break
+        alloc[idx_max] -= 1
+
+    out: list[PreparedImage] = []
+    for p, uniq, keep_n in zip(prepared, per_view_unique, alloc):
+        if keep_n >= int(uniq.numel()):
+            out.append(p)
+            continue
+        pos = torch.linspace(0, int(uniq.numel()) - 1, steps=keep_n, dtype=torch.float64).round().to(torch.long)
+        kept_set = uniq.index_select(0, pos.unique(sorted=True))
+        new_sels = []
+        for name, weight, idx in p.selections:
+            mask = torch.isin(idx, kept_set)
+            sub = idx[mask]
+            if sub.numel() == 0:
+                sub = kept_set[:1]
+            new_sels.append((name, weight, sub.contiguous()))
+        out.append(PreparedImage(pixels=p.pixels, selections=tuple(new_sels)))
+    return tuple(out)

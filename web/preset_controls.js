@@ -883,12 +883,14 @@ export function presetToolbar(node, { button, el, label }) {
     const selected = picker.value;
     const requestedName = newName.value;
     const saveCharWidget = widget("save_character");
-    reportCreateProgress("running", 12, "正在检查参考图和选区大小…");
+    reportCreateProgress("running", 12, "正在检查参考图并自动分配 Token 预算…");
     try {
-      if (!await checkBudget() || selected !== picker.value || requestedName !== newName.value) {
-        waitingCreateFinish = false;
-        reportCreateProgress("error", 100, "已取消保存。");
-        return;
+      if (!saveCharName) {
+        if (!await checkBudget() || selected !== picker.value || requestedName !== newName.value) {
+          waitingCreateFinish = false;
+          reportCreateProgress("error", 100, "已取消保存。");
+          return;
+        }
       }
       reportCreateProgress(
         "running",
